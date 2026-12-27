@@ -27,12 +27,13 @@ Without a current time, a column declared `NOT NULL DEFAULT CURRENT_TIMESTAMP` c
 
 ## Changes from go-sqlite3
 
-- `sqlite3-binding.c`, `sqlite3-binding.h` and `sqlite3ext.h` are generated from the SQLCipher sources. The `upgrade` tool, which replaces them with the official SQLite amalgamation, is removed.
+- `sqlite3-binding.c`, `sqlite3-binding.h` and `sqlite3ext.h` are generated from the SQLCipher sources. Local changes in them are marked with `go-sqlite3-encrypt`. The `upgrade` tool, which replaces them with the official SQLite amalgamation, is removed.
 - The LibTomCrypt sources SQLCipher needs: the `tomcrypt*.h` headers and the `.c` files whose names do not start with `sqlite3`.
 - `sqlite3.go` defines the SQLCipher compile options, turns off the default logging of SQLCipher to stderr, and adds the `_crypto_key` DSN parameter.
 - `Exec` without arguments reports missing arguments again, which go-sqlite3 v1.14.52 does not.
 - `sqlite3_nocurrenttime.go` adds the `nocurrenttime` VFS, and `sqlite3_opt_omit_localtime.go` the `sqlite_omit_localtime` tag.
 - `SQLiteDriver.SingleStatement` refuses a query string that holds more than one statement with `ErrMultipleStatements`, without stepping it or preparing its second statement. Unkeyed `SQLiteDriver` literals, such as `SQLiteDriver{nil, nil}`, must switch to field names.
+- `SQLiteConn.ResetChanges` sets the results of `last_insert_rowid()` and `changes()` to 0, for replicas that run the same statements on connections with a different past. `total_changes()` is not reset. The method is not available with the `libsqlite3` build tag.
 - `sqlite3_opt_icu.go` adds the libraries that a static link of ICU needs.
 - The CIFuzz workflow, which builds the OSS-Fuzz project of go-sqlite3, is removed.
 
@@ -44,7 +45,8 @@ Without a current time, a column declared `NOT NULL DEFAULT CURRENT_TIMESTAMP` c
        make sqlite3.c
 
 2. Turn `sqlite3.c`, `sqlite3.h` and `sqlite3ext.h` into `sqlite3-binding.c`, `sqlite3-binding.h` and `sqlite3ext.h`: wrap each file in `#ifndef USE_LIBSQLITE3` ... `#else` ... `#endif`, and replace the line `#include "sqlite3.h"` with `#include "sqlite3-binding.h"`, as go-sqlite3 does with the official amalgamation.
-3. Check whether `src/crypto_libtomcrypt.c` of the new release uses LibTomCrypt functions that are not included yet, and run the tests.
+3. Apply the local changes again; `grep go-sqlite3-encrypt sqlite3-binding.c` finds them in the previous version. The tests fail without them.
+4. Check whether `src/crypto_libtomcrypt.c` of the new release uses LibTomCrypt functions that are not included yet, and run the tests.
 
 ---
 

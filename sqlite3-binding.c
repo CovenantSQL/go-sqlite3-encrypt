@@ -195552,6 +195552,17 @@ SQLITE_API void sqlite3_set_last_insert_rowid(sqlite3 *db, sqlite3_int64 iRowid)
 }
 
 /*
+** go-sqlite3-encrypt: set the values returned by sqlite3_last_insert_rowid()
+** and sqlite3_changes() to 0, as on a new connection.
+*/
+SQLITE_API void _sqlite3_reset_changes(sqlite3 *db){
+  sqlite3_mutex_enter(db->mutex);
+  db->lastRowid = 0;
+  db->nChange = 0;
+  sqlite3_mutex_leave(db->mutex);
+}
+
+/*
 ** Return the number of changes in the most recently executed DML
 ** statement.
 */
