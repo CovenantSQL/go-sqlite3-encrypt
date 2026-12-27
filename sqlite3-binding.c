@@ -157937,7 +157937,7 @@ SQLITE_PRIVATE int sqlite3ColumnsFromExprList(
       zName = sqlite3MPrintf(db, "%.*z:%u", nName, zName, ++cnt);
       sqlite3ProgressCheck(pParse);
       if( cnt>3 ){
-        sqlite3_randomness(sizeof(cnt), &cnt);
+        cnt += i;   /* go-sqlite3-encrypt: not a random number */
       }
     }
     pCol->zCnName = zName;
