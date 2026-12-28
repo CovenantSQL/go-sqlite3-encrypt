@@ -250,6 +250,10 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 50)",
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 'x')",
 			"DELETE FROM f WHERE rowid = 1; INSERT INTO f(f, rank) VALUES ('merge', 1)"},
+		{"setting not stored", "",
+			"CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT RAISE(ABORT, 'refused'); END",
+			"INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')",
+			"INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		// The statement leaves the rowid that it has picked in f_docsize.
 		{"origin", ", content='', contentless_delete=1, locale=1", "",
 			"INSERT INTO f VALUES (substr(fts5_locale('en_US', 'x'), 1, 18))",
