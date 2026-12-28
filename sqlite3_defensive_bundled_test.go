@@ -56,6 +56,48 @@ func TestDefensiveNames(t *testing.T) {
 	}
 }
 
+// A table with the name of the virtual table in another database changes nothing.
+func TestDefensiveOtherDatabase(t *testing.T) {
+	ctx := context.Background()
+	open := func(file string, queries ...string) *sql.Conn {
+		t.Helper()
+		db, err := sql.Open("sqlite3", file+"?_defensive=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		for _, q := range queries {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+		return conn
+	}
+
+	file := filepath.Join(t.TempDir(), "test.db")
+	conn := open(file, "CREATE TEMP TABLE f (x)", "CREATE VIRTUAL TABLE main.f USING fts3(a)", "CREATE TABLE s (a)")
+	for q, want := range map[string]string{
+		"INSERT INTO f_content VALUES (1, 'one')":                                                        "may not be modified",
+		"CREATE TRIGGER main.t AFTER INSERT ON f_content BEGIN SELECT 1; END":                            "cannot create triggers on shadow tables",
+		"CREATE TEMP TRIGGER t AFTER INSERT ON main.s BEGIN INSERT INTO f_content VALUES (1, 'one'); END": "may not write to shadow table",
+		"CREATE TABLE main.f_stat (id, value)":                                                           "reserved",
+	} {
+		if _, err := conn.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got error %v, want %q", q, err, want)
+		}
+	}
+	open(file, "INSERT INTO f VALUES ('one')")
+
+	// The table of main is not a shadow table of the virtual table in temp.
+	open(filepath.Join(t.TempDir(), "test.db"),
+		"CREATE VIRTUAL TABLE temp.f USING fts3(a)", "CREATE TABLE main.f_stat (a)", "INSERT INTO main.f_stat VALUES (1)")
+}
+
 // A virtual table cannot get a name that makes something else its shadow table,
 // also if its module would not use that shadow table.
 func TestDefensiveNamesInUse(t *testing.T) {
