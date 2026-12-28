@@ -124,7 +124,13 @@ func TestDefensiveContentlessUnindexed(t *testing.T) {
 	ctx := context.Background()
 	conn := openDefensive(t, "rtree", "1")[0]
 	create := "CREATE VIRTUAL TABLE g USING fts5(a, b UNINDEXED, content='', contentless_unindexed=1)"
-	for _, q := range []string{create, "DROP TABLE g", create, "INSERT INTO g(rowid, a, b) VALUES (1, 'one', 'two')", "ALTER TABLE g RENAME TO h"} {
+	for _, q := range []string{
+		// Without an unindexed column, there is no _content table.
+		"CREATE VIRTUAL TABLE g USING fts5(a, content='', contentless_unindexed=1)",
+		"ALTER TABLE g RENAME TO h", "DROP TABLE h",
+		create, "DROP TABLE g",
+		create, "INSERT INTO g(rowid, a, b) VALUES (1, 'one', 'two')", "ALTER TABLE g RENAME TO h",
+	} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
