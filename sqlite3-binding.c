@@ -165095,7 +165095,11 @@ SQLITE_PRIVATE void sqlite3BeginTrigger(
     sqlite3ErrorMsg(pParse, "cannot create triggers on virtual tables");
     goto trigger_orphan_error;
   }
-  if( (pTab->tabFlags & TF_Shadow)!=0 && sqlite3ReadOnlyShadowTables(db) ){
+  /* go-sqlite3-encrypt: not while the schema is read. A virtual table can get a
+  ** name that makes a table with a trigger a shadow table. */
+  if( db->init.busy==0
+   && (pTab->tabFlags & TF_Shadow)!=0 && sqlite3ReadOnlyShadowTables(db)
+  ){
     sqlite3ErrorMsg(pParse, "cannot create triggers on shadow tables");
     goto trigger_orphan_error;
   }

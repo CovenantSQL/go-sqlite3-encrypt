@@ -56,6 +56,43 @@ func TestDefensiveNames(t *testing.T) {
 	}
 }
 
+// A renamed virtual table can make a table with a trigger a shadow table that it
+// does not use. The schema must stay readable.
+func TestDefensiveRenameOverTrigger(t *testing.T) {
+	ctx := context.Background()
+	for args, table := range map[string]string{
+		"fts3(a)":                 "g_docsize",
+		"fts4(a, matchinfo=fts3)": "g_docsize",
+		"fts4(content='', a)":     "g_content",
+		"fts5(a, columnsize=0)":   "g_docsize",
+		"fts5(a, content='')":     "g_content",
+	} {
+		if strings.HasPrefix(args, "fts5") && !compileOptionUsed("ENABLE_FTS5") {
+			continue
+		}
+		conns := openDefensive(t, "rtree", "1")
+		for _, q := range []string{
+			"CREATE VIRTUAL TABLE e USING " + args,
+			"CREATE TABLE " + table + " (x)",
+			"CREATE TRIGGER t AFTER INSERT ON " + table + " BEGIN SELECT 1; END",
+			"ALTER TABLE e RENAME TO g",
+			"BEGIN", "CREATE TABLE s (a)", "ROLLBACK",
+		} {
+			if _, err := conns[0].ExecContext(ctx, q); err != nil {
+				t.Fatalf("%s: %s: %v", args, q, err)
+			}
+		}
+		for i, conn := range conns {
+			if _, err := conn.ExecContext(ctx, "INSERT INTO g (rowid, a) VALUES (?, 'one')", i+1); err != nil {
+				t.Errorf("%s, connection %d: %v", args, i, err)
+			}
+			if _, err := conn.ExecContext(ctx, "INSERT INTO "+table+" VALUES (1)"); err == nil {
+				t.Errorf("%s, connection %d: wrote to %s", args, i, table)
+			}
+		}
+	}
+}
+
 // Copies of a database have the shadow tables too, and their tables work.
 func TestDefensiveCopies(t *testing.T) {
 	ctx := context.Background()
