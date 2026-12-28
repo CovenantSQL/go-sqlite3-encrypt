@@ -254429,7 +254429,8 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
         iVersion = sqlite3_value_int(pVal);
       }else{
         int bDummy = 0;
-        /* go-sqlite3-encrypt: keep the error, here and in the loop condition */
+        /* go-sqlite3-encrypt: keep the error: here, in the condition of the
+        ** loop and after the loop */
         rc = sqlite3Fts5ConfigSetValue(pConfig, zK, pVal, &bDummy);
       }
     }
