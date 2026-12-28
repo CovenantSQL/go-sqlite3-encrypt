@@ -503,26 +503,39 @@ func TestFTS5RebuildCorruptIndex(t *testing.T) {
 	}
 }
 
-// A contentless table with contentless_unindexed=1 has a _content table only if
-// it has an unindexed column.
-func TestFTS5ContentlessUnindexed(t *testing.T) {
+const createContentlessUnindexed = "CREATE VIRTUAL TABLE g USING fts5(a, b UNINDEXED, content='', contentless_unindexed=1)"
+
+func TestFTS5ContentlessUnindexedDrop(t *testing.T) {
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn, createContentlessUnindexed, "DROP TABLE g", createContentlessUnindexed)
+}
+
+func TestFTS5ContentlessUnindexedRename(t *testing.T) {
 	ctx := context.Background()
 	conn := openFTS5(t, ":memory:")
-	const create = "CREATE VIRTUAL TABLE g USING fts5(a, b UNINDEXED, content='', contentless_unindexed=1)"
-	execFTS5(t, conn, create, "DROP TABLE g",
-		create, "INSERT INTO g(rowid, a, b) VALUES (1, 'one', 'two')", "ALTER TABLE g RENAME TO h")
-	var got string
-	if err := conn.QueryRowContext(ctx, "SELECT b FROM h WHERE h MATCH 'one'").Scan(&got); err != nil || got != "two" {
-		t.Errorf("got %q, error %v, want two", got, err)
+	check := func(query, want string) {
+		t.Helper()
+		var got string
+		if err := conn.QueryRowContext(ctx, query).Scan(&got); err != nil || got != want {
+			t.Errorf("%s: got %q, error %v, want %q", query, got, err, want)
+		}
 	}
-	execFTS5(t, conn, "DROP TABLE h")
-	var left int
-	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&left); err != nil || left != 0 {
-		t.Errorf("%d tables left, error %v", left, err)
+	execFTS5(t, conn, createContentlessUnindexed, "INSERT INTO g(rowid, a, b) VALUES (1, 'one', 'two')",
+		"CREATE TABLE h_content (id INTEGER PRIMARY KEY, c1)", "INSERT INTO h_content VALUES (1, 'other')")
+	if _, err := conn.ExecContext(ctx, "ALTER TABLE g RENAME TO h"); err == nil {
+		t.Error("the new name of the _content table is in use: no error")
 	}
+	check("SELECT b FROM g WHERE g MATCH 'one'", "two")
+	check("SELECT c1 FROM h_content", "other")
 
-	// Without an unindexed column, somebody else can have a table with that name.
-	execFTS5(t, conn, "CREATE TABLE h_content (x)",
+	execFTS5(t, conn, "ALTER TABLE g RENAME TO k")
+	check("SELECT b FROM k WHERE k MATCH 'one'", "two")
+}
+
+// Without an unindexed column there is no _content table, so somebody else can
+// have a table with that name.
+func TestFTS5ContentlessNoUnindexedColumn(t *testing.T) {
+	execFTS5(t, openFTS5(t, ":memory:"), "CREATE TABLE h_content (x)",
 		"CREATE VIRTUAL TABLE g USING fts5(a, content='', contentless_unindexed=1)",
 		"ALTER TABLE g RENAME TO h", "DROP TABLE h", "SELECT x FROM h_content")
 }
