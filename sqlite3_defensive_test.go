@@ -51,6 +51,9 @@ func defensiveModules() []string {
 }
 
 func TestDefensiveShadowTables(t *testing.T) {
+	if _, n, _ := Version(); n < 3044000 {
+		t.Skip("the mode covers less before SQLite 3.44.0")
+	}
 	ctx := context.Background()
 	for _, module := range defensiveModules() {
 		table := map[string]string{"fts3": "f_segdir", "fts4": "f_stat", "fts5": "f_config", "rtree": "f_node"}[module]
@@ -106,6 +109,9 @@ func TestDefensiveTrigger(t *testing.T) {
 }
 
 func TestDefensivePragmas(t *testing.T) {
+	if _, n, _ := Version(); n < 3044000 {
+		t.Skip("the mode covers less before SQLite 3.44.0")
+	}
 	ctx := context.Background()
 	for _, test := range []struct{ name, value string }{
 		{"writable_schema", "1"},
