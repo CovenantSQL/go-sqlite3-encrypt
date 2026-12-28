@@ -92,10 +92,10 @@ func TestDefensiveOtherDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "test.db")
 	conn := open(file, "CREATE TEMP TABLE f (x)", "CREATE VIRTUAL TABLE main.f USING fts3(a)", "CREATE TABLE s (a)")
 	for q, want := range map[string]string{
-		"INSERT INTO f_content VALUES (1, 'one')":                                                        "may not be modified",
-		"CREATE TRIGGER main.t AFTER INSERT ON f_content BEGIN SELECT 1; END":                            "cannot create triggers on shadow tables",
+		"INSERT INTO f_content VALUES (1, 'one')":                                                         "may not be modified",
+		"CREATE TRIGGER main.t AFTER INSERT ON f_content BEGIN SELECT 1; END":                             "cannot create triggers on shadow tables",
 		"CREATE TEMP TRIGGER t AFTER INSERT ON main.s BEGIN INSERT INTO f_content VALUES (1, 'one'); END": "may not write to shadow table",
-		"CREATE TABLE main.f_stat (id, value)":                                                           "reserved",
+		"CREATE TABLE main.f_stat (id, value)":                                                            "reserved",
 	} {
 		if _, err := conn.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got error %v, want %q", q, err, want)
