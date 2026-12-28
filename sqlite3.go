@@ -554,6 +554,8 @@ type SQLiteStmt struct {
 	// at the last eager first step; a change means SQLite re-prepared
 	// the statement after a schema change and metadata must be rebuilt.
 	repreps C.int
+	// rows are those of the last query, the only ones that use the statement.
+	rows *SQLiteRows
 }
 
 type sqliteStmtMetadata struct {
@@ -2642,6 +2644,9 @@ func (s *SQLiteStmt) query(ctx context.Context, args []driver.NamedValue) (drive
 		}
 	}
 
+	s.mu.Lock()
+	s.rows = rows
+	s.mu.Unlock()
 	return rows, nil
 }
 
@@ -2758,6 +2763,12 @@ func (rc *SQLiteRows) Close() error {
 		s.mu.Unlock()
 		return nil
 	}
+	if s.rows != rc {
+		// A later query of the statement has already reset it.
+		s.mu.Unlock()
+		return nil
+	}
+	s.rows = nil
 	if rc.cls {
 		s.mu.Unlock()
 		return s.Close()
