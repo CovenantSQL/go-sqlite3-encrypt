@@ -200073,18 +200073,22 @@ SQLITE_API void _sqlite3_reset_changes(sqlite3 *db){
 ** has to find that, and must not have its own writes overwritten by it.
 */
 SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
-  int rc;
+  int rc = SQLITE_OK;
   sqlite3_mutex_enter(db->mutex);
-  if( db->nVdbeActive>0 ){
-    rc = SQLITE_BUSY;
-    sqlite3ErrorWithMsg(db, rc,
-        "cannot reset the schema - SQL statements in progress");
-  }else{
+  if( db->nVdbeWrite==0 ){
     int iSavepoint = db->nStatement + db->nSavepoint;
     rc = sqlite3VtabSavepoint(db, SAVEPOINT_BEGIN, iSavepoint);
     if( rc==SQLITE_OK ){
       rc = sqlite3VtabSavepoint(db, SAVEPOINT_RELEASE, iSavepoint);
     }
+  }
+  if( rc==SQLITE_OK && db->nVdbeActive>0 ){
+    /* Not before the savepoint: until then, an R-Tree table that was
+    ** written has an open blob handle, which counts as a statement */
+    rc = SQLITE_BUSY;
+    sqlite3ErrorWithMsg(db, rc,
+        "cannot reset the schema - SQL statements in progress");
+  }else{
     if( rc==SQLITE_OK ){
       /* A rollback still has to reset the schema of the transaction */
       u32 mSchemaChange = db->mDbFlags & DBFLAG_SchemaChange;

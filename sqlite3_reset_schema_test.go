@@ -127,6 +127,43 @@ func TestResetSchemaInTransaction(t *testing.T) {
 	}
 }
 
+// An R-Tree table that was written in the open transaction keeps a blob open,
+// which SQLite counts as a running statement.
+func TestResetSchemaInTransactionRTree(t *testing.T) {
+	conn, exec := openResetSchemaConn(t, ":memory:")
+	exec("CREATE VIRTUAL TABLE r USING rtree(id, x0, x1)")
+	exec("BEGIN")
+	for i := 0; i < 3; i++ {
+		exec("INSERT INTO r(x0, x1) VALUES (0, 1)")
+		if err := resetSchema(conn); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows, err := conn.QueryContext(context.Background(), "INSERT INTO r(x0, x1) VALUES (0, 1), (0, 1) RETURNING id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	if err := resetSchema(conn); err == nil {
+		t.Error("no error while a statement that writes is running")
+	}
+	rows.Close()
+	exec("COMMIT")
+
+	var count int
+	var check string
+	if err := conn.QueryRowContext(context.Background(), "SELECT count(*), rtreecheck('r') FROM r WHERE x1 >= 1").Scan(&count, &check); err != nil {
+		t.Fatal(err)
+	}
+	if count != 5 || check != "ok" {
+		t.Errorf("%d rows, %s, want 5 rows, ok", count, check)
+	}
+}
+
 // A rollback after the reset must still make the connection forget the tables
 // of the transaction, before another connection creates others in their place.
 func TestResetSchemaThenRollback(t *testing.T) {
