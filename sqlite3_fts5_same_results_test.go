@@ -401,6 +401,22 @@ func TestFTS5SettingsAfterError(t *testing.T) {
 	}
 }
 
+func TestFTS5WrongVersion(t *testing.T) {
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)",
+		"INSERT INTO f VALUES ('one')",
+		"UPDATE f_config SET v = 9 WHERE k = 'version'",
+		"BEGIN", "INSERT INTO f VALUES ('two')", "ROLLBACK") // makes FTS5 load the settings again
+	for i := 0; i < 2; i++ {
+		var n int
+		err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'one'").Scan(&n)
+		if err == nil || !strings.Contains(err.Error(), "invalid fts5 file format") {
+			t.Errorf("query %d: got %d rows, error %v", i, n, err)
+		}
+	}
+}
+
 func TestFTS5SettingsOfOtherConnection(t *testing.T) {
 	var stored [2]string
 	for i := range stored {

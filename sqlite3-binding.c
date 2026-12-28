@@ -254435,7 +254435,6 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
     if( rc==SQLITE_OK ) rc = sqlite3_reset(p);
     sqlite3_finalize(p);
   }
-  if( rc!=SQLITE_OK ) pConfig->pgsz = 0;  /* go-sqlite3-encrypt: load again */
 
   if( rc==SQLITE_OK
    && iVersion!=FTS5_CURRENT_VERSION
@@ -254452,6 +254451,8 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
 
   if( rc==SQLITE_OK ){
     pConfig->iCookie = iCookie;
+  }else{
+    pConfig->pgsz = 0;            /* go-sqlite3-encrypt: load again */
   }
   return rc;
 }
