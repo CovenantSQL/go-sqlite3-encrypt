@@ -1,6 +1,14 @@
 name: Go
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [develop]
+    tags: ['v*']
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
 
@@ -15,6 +23,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         go: ['1.26', '1.27']
+        exclude:
+          - os: macos-latest
+            go: '1.26'
       fail-fast: false
     steps:
       - if: startsWith(matrix.os, 'macos')
