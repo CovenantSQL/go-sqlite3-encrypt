@@ -27,6 +27,35 @@ func TestDefensiveIndex(t *testing.T) {
 	}
 }
 
+// The name of a shadow table that does not exist yet is reserved, also when the
+// connection has to read the schema again.
+func TestDefensiveNames(t *testing.T) {
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE TABLE f_stat (id INTEGER PRIMARY KEY, value BLOB)",
+		"CREATE VIEW f_stat AS SELECT 1",
+		"CREATE VIRTUAL TABLE f_stat USING fts3(a)",
+	} {
+		for name, before := range map[string][2][]string{
+			"loaded schema":                {},
+			"rollback":                     {{"BEGIN", "CREATE TABLE s (a)", "ROLLBACK"}},
+			"change of another connection": {nil, {"CREATE TABLE s (a)"}},
+		} {
+			conns := openDefensive(t, "fts3", "1")
+			for i, queries := range before {
+				for _, q := range queries {
+					if _, err := conns[i].ExecContext(ctx, q); err != nil {
+						t.Fatalf("%s: %v", q, err)
+					}
+				}
+			}
+			if _, err := conns[0].ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "reserved") {
+				t.Errorf("%s, %s: got error %v", q, name, err)
+			}
+		}
+	}
+}
+
 // Copies of a database have the shadow tables too, and their tables work.
 func TestDefensiveCopies(t *testing.T) {
 	ctx := context.Background()
