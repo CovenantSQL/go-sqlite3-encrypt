@@ -23023,6 +23023,7 @@ SQLITE_PRIVATE int sqlite3ReadOnlyShadowTables(sqlite3 *db);
 #ifndef SQLITE_OMIT_VIRTUALTABLE
 SQLITE_PRIVATE   int sqlite3ShadowTableName(sqlite3 *db, const char *zName);
 SQLITE_PRIVATE   int sqlite3IsShadowTableOf(sqlite3*,Table*,const char*);
+SQLITE_PRIVATE   int sqlite3ShadowNameInUse(Parse*,Table*,char*);
 SQLITE_PRIVATE   void sqlite3MarkAllShadowTablesOf(sqlite3*, Table*);
 SQLITE_PRIVATE   void sqlite3VtabEponymousTableClearAll(sqlite3*);
 #else
@@ -126780,6 +126781,7 @@ SQLITE_PRIVATE void sqlite3AlterRenameTable(
     goto exit_rename_table;
   }
   if( IsVirtual(pTab) ){
+    if( sqlite3ShadowNameInUse(pParse, pTab, zName) ) goto exit_rename_table;
     pVTab = sqlite3GetVTable(db, pTab);
     if( pVTab->pVtab->pModule->xRename==0 ){
       pVTab = 0;
@@ -135313,6 +135315,32 @@ SQLITE_PRIVATE int sqlite3IsShadowTableOf(sqlite3 *db, Table *pTab, const char *
   if( pMod->pModule->iVersion<3 ) return 0;
   if( pMod->pModule->xShadowName==0 ) return 0;
   return pMod->pModule->xShadowName(zName+nName+1);
+}
+#endif /* ifndef SQLITE_OMIT_VIRTUALTABLE */
+
+#ifndef SQLITE_OMIT_VIRTUALTABLE
+/*
+** go-sqlite3-encrypt: virtual table pTab is about to get the name zName. In
+** defensive mode, leave an error in pParse and return true if another table or
+** a view has the name of a shadow table that its module can have. It would be
+** used by the module or protected as a shadow table, but not on all connections.
+*/
+SQLITE_PRIVATE int sqlite3ShadowNameInUse(Parse *pParse, Table *pTab, char *zName){
+  Table sNew = *pTab;           /* pTab with its new name */
+  HashElem *k;                  /* For looping through the symbol table */
+
+  if( !sqlite3ReadOnlyShadowTables(pParse->db) ) return 0;
+  sNew.zName = zName;
+  for(k=sqliteHashFirst(&pTab->pSchema->tblHash); k; k=sqliteHashNext(k)){
+    Table *pOther = sqliteHashData(k);
+    if( pOther!=pTab && sqlite3IsShadowTableOf(pParse->db, &sNew, pOther->zName) ){
+      sqlite3ErrorMsg(pParse, "name of a shadow table of %s is in use: %s",
+                      zName, pOther->zName);
+      pParse->checkSchema = 1;
+      return 1;
+    }
+  }
+  return 0;
 }
 #endif /* ifndef SQLITE_OMIT_VIRTUALTABLE */
 
@@ -169123,6 +169151,7 @@ SQLITE_PRIVATE void sqlite3VtabFinishParse(Parse *pParse, Token *pEnd){
     int iReg;
     Vdbe *v;
 
+    if( sqlite3ShadowNameInUse(pParse, pTab, pTab->zName) ) return;
     sqlite3MayAbort(pParse);
 
     /* Compute the complete text of the CREATE VIRTUAL TABLE statement */

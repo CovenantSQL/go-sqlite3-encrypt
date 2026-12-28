@@ -56,39 +56,44 @@ func TestDefensiveNames(t *testing.T) {
 	}
 }
 
-// A renamed virtual table can make a table with a trigger a shadow table that it
-// does not use. The schema must stay readable.
-func TestDefensiveRenameOverTrigger(t *testing.T) {
+// A virtual table cannot get a name that makes something else its shadow table,
+// also if its module would not use that shadow table.
+func TestDefensiveNamesInUse(t *testing.T) {
 	ctx := context.Background()
-	for args, table := range map[string]string{
-		"fts3(a)":                 "g_docsize",
-		"fts4(a, matchinfo=fts3)": "g_docsize",
-		"fts4(content='', a)":     "g_content",
-		"fts5(a, columnsize=0)":   "g_docsize",
-		"fts5(a, content='')":     "g_content",
+	for _, test := range []struct{ args, name string }{
+		{"rtree(id, x1, x2)", "g_node"},
+		{"fts3(a)", "g_docsize"},
+		{"fts3(a)", "g_stat"},
+		{"fts4(a)", "g_stat"},
+		{"fts4(a, matchinfo=fts3)", "g_docsize"},
+		{"fts4(content='', a)", "g_content"},
+		{"fts5(a, columnsize=0)", "g_docsize"},
+		{"fts5(a, content='')", "g_content"},
 	} {
-		if strings.HasPrefix(args, "fts5") && !compileOptionUsed("ENABLE_FTS5") {
+		if strings.HasPrefix(test.args, "fts5") && !compileOptionUsed("ENABLE_FTS5") {
 			continue
 		}
-		conns := openDefensive(t, "rtree", "1")
-		for _, q := range []string{
-			"CREATE VIRTUAL TABLE e USING " + args,
-			"CREATE TABLE " + table + " (x)",
-			"CREATE TRIGGER t AFTER INSERT ON " + table + " BEGIN SELECT 1; END",
-			"ALTER TABLE e RENAME TO g",
-			"BEGIN", "CREATE TABLE s (a)", "ROLLBACK",
-		} {
-			if _, err := conns[0].ExecContext(ctx, q); err != nil {
-				t.Fatalf("%s: %s: %v", args, q, err)
+		for kind, columns := range map[string]string{"TABLE": " (x)", "VIEW": " AS SELECT 1"} {
+			conns := openDefensive(t, "rtree", "1")
+			exec := func(i int, q string) {
+				t.Helper()
+				if _, err := conns[i].ExecContext(ctx, q); err != nil {
+					t.Errorf("%s, %s %s, connection %d: %s: %v", test.args, kind, test.name, i, q, err)
+				}
 			}
-		}
-		for i, conn := range conns {
-			if _, err := conn.ExecContext(ctx, "INSERT INTO g (rowid, a) VALUES (?, 'one')", i+1); err != nil {
-				t.Errorf("%s, connection %d: %v", args, i, err)
+			exec(0, "CREATE VIRTUAL TABLE e USING "+test.args)
+			exec(0, "CREATE "+kind+" "+test.name+columns)
+			for i, conn := range conns {
+				for _, q := range []string{"CREATE VIRTUAL TABLE g USING " + test.args, "ALTER TABLE e RENAME TO g"} {
+					if _, err := conn.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "in use") {
+						t.Errorf("%s, %s %s, connection %d: %s: got error %v", test.args, kind, test.name, i, q, err)
+					}
+				}
 			}
-			if _, err := conn.ExecContext(ctx, "INSERT INTO "+table+" VALUES (1)"); err == nil {
-				t.Errorf("%s, connection %d: wrote to %s", args, i, table)
-			}
+			// The other connection has to notice that the name is free.
+			exec(0, "DROP "+kind+" "+test.name)
+			exec(1, "ALTER TABLE e RENAME TO g")
+			exec(0, "CREATE VIRTUAL TABLE e USING "+test.args)
 		}
 	}
 }
