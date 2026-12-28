@@ -135334,8 +135334,8 @@ SQLITE_PRIVATE int sqlite3ShadowNameInUse(Parse *pParse, Table *pTab, char *zNam
   for(k=sqliteHashFirst(&pTab->pSchema->tblHash); k; k=sqliteHashNext(k)){
     Table *pOther = sqliteHashData(k);
     if( pOther!=pTab && sqlite3IsShadowTableOf(pParse->db, &sNew, pOther->zName) ){
-      sqlite3ErrorMsg(pParse, "name of a shadow table of %s is in use: %s",
-                      zName, pOther->zName);
+      /* pOther is not named, as the order of the hash table differs */
+      sqlite3ErrorMsg(pParse, "name of a shadow table of %s is in use", zName);
       pParse->checkSchema = 1;
       return 1;
     }

@@ -85,7 +85,7 @@ func TestDefensiveNamesInUse(t *testing.T) {
 			exec(0, "CREATE "+kind+" "+test.name+columns)
 			for i, conn := range conns {
 				for _, q := range []string{"CREATE VIRTUAL TABLE g USING " + test.args, "ALTER TABLE e RENAME TO g"} {
-					if _, err := conn.ExecContext(ctx, q); err == nil || !strings.Contains(err.Error(), "in use") {
+					if _, err := conn.ExecContext(ctx, q); err == nil || err.Error() != "name of a shadow table of g is in use" {
 						t.Errorf("%s, %s %s, connection %d: %s: got error %v", test.args, kind, test.name, i, q, err)
 					}
 				}
