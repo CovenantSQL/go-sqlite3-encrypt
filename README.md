@@ -35,6 +35,7 @@ Without a current time, a column declared `NOT NULL DEFAULT CURRENT_TIMESTAMP` c
 - The `automerge=N` setting of FTS3 and FTS4 tables has no effect. The amount of that merge depends on where a transaction ends. SQLite also writes buffered terms at a savepoint or commit, and merges a level of the index once it has 16 segments, so replicas can only be sure of equal shadow tables if they have the same savepoints or commits after each write. The `merge=X,Y` and `optimize` commands still work. The system SQLite of the `libsqlite3` build tag is not changed.
 - `sqlite3_nocurrenttime.go` adds the `nocurrenttime` VFS, and `sqlite3_opt_omit_localtime.go` the `sqlite_omit_localtime` tag.
 - `SQLiteDriver.SingleStatement` refuses a query string that holds more than one statement with `ErrMultipleStatements`, without stepping it or preparing its second statement. Unkeyed `SQLiteDriver` literals, such as `SQLiteDriver{nil, nil}`, must switch to field names.
+- `SQLiteConn.ResetChanges` sets the results of `last_insert_rowid()` and `changes()` to 0, for replicas that run the same statements on connections with a different past. `total_changes()` is not reset. The method is not available with the `libsqlite3` build tag.
 - `sqlite3_opt_icu.go` adds the libraries that a static link of ICU needs.
 - The CIFuzz workflow, which builds the OSS-Fuzz project of go-sqlite3, is removed.
 
