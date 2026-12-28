@@ -19069,6 +19069,8 @@ struct sqlite3 {
   Hash aModule;                 /* populated by sqlite3_create_module() */
   VtabCtx *pVtabCtx;            /* Context for active vtab connect/create */
   VTable **aVTrans;             /* Virtual tables with open transactions */
+  u8 bVTransLoop;               /* go-sqlite3-encrypt: sqlite3VtabSavepoint()
+                                ** goes through aVTrans */
   VTable *pDisconnect;          /* Disconnect these in next sqlite3_prepare() */
 #endif
   Hash aFunc;                   /* Hash table of connection functions */
@@ -169778,6 +169780,16 @@ SQLITE_PRIVATE int sqlite3VtabBegin(sqlite3 *db, VTable *pVTab){
     /* If pVtab is already in the aVTrans array, return early */
     for(i=0; i<db->nVTrans; i++){
       if( db->aVTrans[i]==pVTab ){
+        /* go-sqlite3-encrypt: move it to the end, so that full-text tables
+        ** write in the order of the last statements that wrote to them,
+        ** whatever ran before in the transaction. FTS3 also writes to itself
+        ** while sqlite3VtabSavepoint() goes through the array: moving the
+        ** table then would make the loop skip the next one. */
+        if( !db->bVTransLoop ){
+          memmove(&db->aVTrans[i], &db->aVTrans[i+1],
+                  sizeof(VTable*)*(db->nVTrans-i-1));
+          db->aVTrans[db->nVTrans-1] = pVTab;
+        }
         return SQLITE_OK;
       }
     }
@@ -169822,6 +169834,8 @@ SQLITE_PRIVATE int sqlite3VtabSavepoint(sqlite3 *db, int op, int iSavepoint){
   assert( iSavepoint>=-1 );
   if( db->aVTrans ){
     int i;
+    u8 bLoop = db->bVTransLoop;   /* go-sqlite3-encrypt: calls can be nested */
+    db->bVTransLoop = 1;
     for(i=0; rc==SQLITE_OK && i<db->nVTrans; i++){
       VTable *pVTab = db->aVTrans[i];
       const sqlite3_module *pMod = pVTab->pMod->pModule;
@@ -169849,6 +169863,7 @@ SQLITE_PRIVATE int sqlite3VtabSavepoint(sqlite3 *db, int op, int iSavepoint){
         sqlite3VtabUnlock(pVTab);
       }
     }
+    db->bVTransLoop = bLoop;
   }
   return rc;
 }
