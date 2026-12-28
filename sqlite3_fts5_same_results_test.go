@@ -102,6 +102,34 @@ func TestFTS5CursorID(t *testing.T) {
 	next(three, "[three] one")
 }
 
+// An fts5vocab table finds its FTS5 table by the ID of a cursor.
+func TestFTS5Vocab(t *testing.T) {
+	ctx := context.Background()
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)", "CREATE VIRTUAL TABLE vf USING fts5vocab(f, 'row')",
+		"CREATE VIRTUAL TABLE g USING fts5(a)", "CREATE VIRTUAL TABLE vg USING fts5vocab(g, 'row')",
+		"INSERT INTO f VALUES ('one'), ('one two')", "INSERT INTO g VALUES ('three')")
+	for i := 0; i < 2; i++ {
+		var got string
+		if err := conn.QueryRowContext(ctx, `SELECT group_concat(w, ' ') FROM (
+			SELECT vf.term || vf.cnt || vg.term || vg.cnt AS w FROM vf, vg ORDER BY w)`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if want := "one2three1 two1three1"; got != want {
+			t.Errorf("%d open queries: got %q, want %q", i, got, want)
+		}
+		rows, err := conn.QueryContext(ctx, "SELECT rowid FROM f WHERE f MATCH 'one'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			t.Fatal(rows.Err())
+		}
+	}
+}
+
 func TestFTS5NoReadCount(t *testing.T) {
 	conn := openFTS5(t, ":memory:")
 	execFTS5(t, conn, "CREATE VIRTUAL TABLE f USING fts5(a)")
