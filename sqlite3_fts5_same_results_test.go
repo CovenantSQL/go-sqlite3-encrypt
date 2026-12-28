@@ -293,6 +293,26 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 	}
 }
 
+// The name of a setting must not depend on functions of the application.
+func TestFTS5SettingName(t *testing.T) {
+	conn := openFTS5(t, ":memory:")
+	if err := conn.Raw(func(c any) error {
+		return c.(*SQLiteConn).RegisterFunc("lower", func(string) string { return "other" }, true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)",
+		"INSERT INTO f(f, rank) VALUES ('HASHSIZE', 100)")
+	var names string
+	if err := conn.QueryRowContext(context.Background(), "SELECT group_concat(k) FROM (SELECT k FROM f_config ORDER BY k)").Scan(&names); err != nil {
+		t.Fatal(err)
+	}
+	if want := "hashsize,version"; names != want {
+		t.Errorf("got %s, want %s", names, want)
+	}
+}
+
 func storedFTS5(t *testing.T, conn *sql.Conn) (stored string) {
 	t.Helper()
 	if err := conn.QueryRowContext(context.Background(), `SELECT group_concat(v, '|') FROM (

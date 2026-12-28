@@ -271970,8 +271970,7 @@ static int fts5StorageGetStmt(
 
       "SELECT sz%s FROM %Q.'%q_docsize' WHERE id=?",    /* LOOKUP_DOCSIZE  */
 
-      /* go-sqlite3-encrypt: lower(), 'rank' and 'RANK' are one setting */
-      "REPLACE INTO %Q.'%q_config' VALUES(lower(?),?)", /* REPLACE_CONFIG */
+      "REPLACE INTO %Q.'%q_config' VALUES(?,?)",        /* REPLACE_CONFIG */
       "SELECT %s FROM %s AS T",                         /* SCAN */
     };
     Fts5Config *pC = p->pConfig;
@@ -273397,8 +273396,14 @@ static int sqlite3Fts5StorageConfigValue(
 ){
   sqlite3_stmt *pReplace = 0;
   int rc = fts5StorageGetStmt(p, FTS5_STMT_REPLACE_CONFIG, &pReplace, 0);
+  /* go-sqlite3-encrypt: in lower case, 'rank' and 'RANK' are one setting */
+  char *zKey = sqlite3Fts5Mprintf(&rc, "%s", z);
   if( rc==SQLITE_OK ){
-    sqlite3_bind_text(pReplace, 1, z, -1, SQLITE_STATIC);
+    int i;
+    for(i=0; zKey[i]; i++){
+      if( zKey[i]>='A' && zKey[i]<='Z' ) zKey[i] += 'a' - 'A';
+    }
+    sqlite3_bind_text(pReplace, 1, zKey, -1, SQLITE_STATIC);
     if( pVal ){
       sqlite3_bind_value(pReplace, 2, pVal);
     }else{
@@ -273408,6 +273413,7 @@ static int sqlite3Fts5StorageConfigValue(
     rc = sqlite3_reset(pReplace);
     sqlite3_bind_null(pReplace, 1);
   }
+  sqlite3_free(zKey);
   if( rc==SQLITE_OK && pVal ){
     int iNew = p->pConfig->iCookie + 1;
     rc = sqlite3Fts5IndexSetCookie(p->pIndex, iNew);
