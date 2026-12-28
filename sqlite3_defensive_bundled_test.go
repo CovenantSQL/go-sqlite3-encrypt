@@ -37,11 +37,18 @@ func TestDefensiveAfterChange(t *testing.T) {
 		"CREATE TABLE f_stat (a)",
 		"ALTER TABLE f_segdir RENAME TO g",
 		"DROP TABLE f_segdir",
+		"INSERT INTO r VALUES (1)", // fires a trigger from before the virtual table
 	} {
-		conns := openDefensive(t, "fts3", "1")
-		for i, q := range []string{"CREATE TABLE s (a)", "DROP TABLE f", "CREATE TABLE f_segdir (root)", q} {
-			if _, err := conns[(i+1)/2%2].ExecContext(context.Background(), q); err != nil {
-				t.Errorf("%s: %v", q, err)
+		conns := openDefensive(t, "rtree", "1")
+		for i, queries := range [][]string{
+			{"DROP TABLE f", "CREATE TABLE s (a)", "CREATE TABLE r (a)", "CREATE TRIGGER u AFTER INSERT ON r BEGIN DELETE FROM f_segdir; END", "CREATE VIRTUAL TABLE f USING fts3(a)"},
+			{"DROP TABLE f", "CREATE TABLE f_segdir (root)"},
+			{q},
+		} {
+			for _, q := range queries {
+				if _, err := conns[i%2].ExecContext(context.Background(), q); err != nil {
+					t.Errorf("%s: %v", q, err)
+				}
 			}
 		}
 	}

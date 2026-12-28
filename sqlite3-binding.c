@@ -136302,7 +136302,7 @@ SQLITE_PRIVATE int sqlite3ReadOnlyShadowTables(sqlite3 *db){
   ){
     /* go-sqlite3-encrypt: if the statement is refused, check that the schema is
     ** not an old one. Another connection can have changed the shadow tables. */
-    db->pParse->checkSchema = 1;
+    sqlite3ParseToplevel(db->pParse)->checkSchema = 1;
     return 1;
   }
 #endif
