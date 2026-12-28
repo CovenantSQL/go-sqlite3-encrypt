@@ -5,6 +5,7 @@ package sqlite3
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -105,5 +106,66 @@ func TestFTS5NoReadCount(t *testing.T) {
 	var n int
 	if err := conn.QueryRowContext(context.Background(), "SELECT f FROM f WHERE f MATCH '*reads'").Scan(&n); err == nil || !strings.Contains(err.Error(), "unknown special query") {
 		t.Errorf("got %d, error %v", n, err)
+	}
+}
+
+// The values are the same with every compiler, C library and CPU.
+func TestFTS5RankBits(t *testing.T) {
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn, "CREATE VIRTUAL TABLE f USING fts5(a)")
+	for i := 1; i <= 53; i++ {
+		text := strings.Repeat("filler ", i%7)
+		if i%3 == 0 {
+			text += "one one "
+		}
+		if i%11 == 0 {
+			text += "two "
+		}
+		if _, err := conn.ExecContext(context.Background(), "INSERT INTO f VALUES (?)", text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := conn.QueryContext(context.Background(), "SELECT rowid, rank, bm25(f, 0.3) FROM f WHERE f MATCH 'one OR two' ORDER BY rank LIMIT 5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := [][3]float64{
+		{22, -2.948400894326457, -1.4529619661447752},
+		{44, -2.593789894176754, -1.1865018131839686},
+		{33, -2.379559085147385, -0.9585988910172469},
+		{11, -2.090847707379067, -0.868098794962448},
+		{21, -1.1596351604107422, -0.6984779222008889},
+	}
+	var got [][3]float64
+	for rows.Next() {
+		var r [3]float64
+		if err := rows.Scan(&r[0], &r[1], &r[2]); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%v\nwant\n%v", got, want)
+	}
+}
+
+// Wrong text in a 'delete' command makes the index count more rows with a word
+// than rows.
+func TestFTS5RankMoreHitsThanRows(t *testing.T) {
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a, content='')",
+		"INSERT INTO f(rowid, a) VALUES (1, 'one'), (2, 'one'), (3, 'one')",
+		"INSERT INTO f(f, rowid, a) VALUES ('delete', 1, 'x'), ('delete', 2, 'x')")
+	var rank sql.NullFloat64
+	if err := conn.QueryRowContext(context.Background(), "SELECT rank FROM f WHERE f MATCH 'one' AND rowid = 3").Scan(&rank); err != nil {
+		t.Fatal(err)
+	}
+	if !rank.Valid || rank.Float64 != -1e-6 {
+		t.Errorf("got %v, want -1e-06", rank)
 	}
 }

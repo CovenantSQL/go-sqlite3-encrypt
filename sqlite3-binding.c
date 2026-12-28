@@ -252696,6 +252696,32 @@ static int fts5CountCb(
 }
 
 /*
+** go-sqlite3-encrypt: the natural logarithm for bm25(). The last bits of log()
+** depend on the C library and the CPU. This uses only operations that IEEE 754
+** rounds in one way. The volatile variables keep compilers from fusing a
+** multiplication and an addition, which rounds once instead of twice.
+*/
+static double fts5Log(double x){
+  volatile double a, b;
+  double s, r = 0.0;
+  int e, i;
+  if( x<=0.0 ) return 0.0;        /* The index counts more hits than rows */
+  x = frexp(x, &e);
+  if( x<0.7071 ){
+    x *= 2.0;
+    e--;
+  }
+  s = (x-1.0) / (x+1.0);
+  for(i=21; i>0; i-=2){
+    a = r * s * s;
+    r = a + 1.0/i;
+  }
+  a = 2.0 * s * r;
+  b = e * 0.6931471805599453;
+  return a + b;
+}
+
+/*
 ** Set *ppData to point to the Fts5Bm25Data object for the current query.
 ** If the object has not already been allocated, allocate and populate it
 ** now.
@@ -252753,7 +252779,7 @@ static int fts5Bm25GetData(
         ** negative. Which is undesirable. So the minimum allowable IDF is
         ** (1e-6) - roughly the same as a term that appears in just over
         ** half of set of 5,000,000 documents.  */
-        double idf = log( (nRow - nHit + 0.5) / (nHit + 0.5) );
+        double idf = fts5Log( (nRow - nHit + 0.5) / (nHit + 0.5) );
         if( idf<=0.0 ) idf = 1e-6;
         p->aIDF[i] = idf;
       }
@@ -252817,11 +252843,11 @@ static void fts5Bm25Function(
   /* Determine and return the BM25 score for the current row. Or, if an
   ** error has occurred, throw an exception. */
   if( rc==SQLITE_OK ){
+    volatile double x;            /* go-sqlite3-encrypt: see fts5Log() */
     for(i=0; i<pData->nPhrase; i++){
-      score += pData->aIDF[i] * (
-          ( aFreq[i] * (k1 + 1.0) ) /
-          ( aFreq[i] + k1 * (1 - b + b * D / pData->avgdl) )
-      );
+      x = k1 * (1 - b + b * D / pData->avgdl);
+      x = pData->aIDF[i] * ( ( aFreq[i] * (k1 + 1.0) ) / ( aFreq[i] + x ) );
+      score += x;
     }
     sqlite3_result_double(pCtx, -1.0 * score);
   }else{
