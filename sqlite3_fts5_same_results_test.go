@@ -364,3 +364,24 @@ func TestFTS5SettingsAfterError(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestFTS5SettingsOfOtherConnection(t *testing.T) {
+	var stored [2]string
+	for i := range stored {
+		name := filepath.Join(t.TempDir(), "test.db")
+		conn := openFTS5(t, name)
+		execFTS5(t, conn,
+			"CREATE VIRTUAL TABLE f USING fts5(a)",
+			"CREATE TABLE r (a)",
+			"INSERT INTO f VALUES ('one')")
+		execFTS5(t, openFTS5(t, name), "INSERT INTO f(f, rank) VALUES ('hashsize', 1)")
+		if i == 1 {
+			conn = openFTS5(t, name)
+		}
+		execFTS5(t, conn, "INSERT INTO f VALUES ('two'), ('three'), ('four')")
+		stored[i] = storedFTS5(t, conn)
+	}
+	if stored[0] != stored[1] {
+		t.Errorf("stored\n%s\nand\n%s", stored[0], stored[1])
+	}
+}

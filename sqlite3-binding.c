@@ -267942,6 +267942,7 @@ static int sqlite3Fts5IndexReset(Fts5Index *p){
   assert( p->pStruct==0 || p->iStructVersion!=0 );
   if( fts5IndexDataVersion(p)!=p->iStructVersion ){
     fts5StructureInvalidate(p);
+    p->pConfig->pgsz = 0;     /* go-sqlite3-encrypt: load the settings again */
   }
   return fts5IndexReturn(p);
 }
