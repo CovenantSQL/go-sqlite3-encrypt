@@ -52,8 +52,8 @@ func TestFTS4NoMergeAtCommit(t *testing.T) {
 	}
 }
 
-// The first merge of an FTS3 table creates its t_stat table. Only merges use
-// that table, so later rows can be written without it.
+// The first merge of an FTS3 table creates its t_stat table. Inserting a row
+// does not need that table.
 func TestFTS3WriteWithoutStat(t *testing.T) {
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
