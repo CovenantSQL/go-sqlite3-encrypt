@@ -27,6 +27,16 @@ func TestDefensiveIndex(t *testing.T) {
 	}
 }
 
+// A connection that still knows a table as a shadow table reads the schema again.
+func TestDefensiveIndexAfterChange(t *testing.T) {
+	conns := openDefensive(t, "fts3", "1")
+	for i, q := range []string{"DROP TABLE f", "CREATE TABLE f_segdir (root)", "CREATE INDEX i ON f_segdir (root)"} {
+		if _, err := conns[1-i/2].ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
 // The name of a shadow table that does not exist yet is reserved, also when the
 // connection has to read the schema again.
 func TestDefensiveNames(t *testing.T) {

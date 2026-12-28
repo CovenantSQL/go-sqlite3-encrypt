@@ -136874,12 +136874,14 @@ SQLITE_PRIVATE void sqlite3CreateIndex(
 
   assert( pTab!=0 );
   /* go-sqlite3-encrypt: this check is the one of SQLite 3.55.0, where defensive
-  ** mode blocks CREATE INDEX on shadow tables. Drop the change with 3.55.0. */
+  ** mode blocks CREATE INDEX on shadow tables. Drop the change with 3.55.0, but
+  ** not checkSchema: it lets SQLite try again if the schema was an old one. */
   if( db->init.busy==0 ){
     if( (sqlite3StrNICmp(pTab->zName, "sqlite_", 7)==0 && pTblName!=0)
      || ((pTab->tabFlags & TF_Shadow)!=0 && sqlite3ReadOnlyShadowTables(db))
     ){
       sqlite3ErrorMsg(pParse, "table %s may not be indexed", pTab->zName);
+      pParse->checkSchema = 1;
       goto exit_create_index;
     }
   }
