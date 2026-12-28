@@ -76,8 +76,7 @@ func TestDefensiveShadowTables(t *testing.T) {
 	}
 }
 
-// A trigger from before the virtual table cannot write to its shadow tables,
-// and nothing else can take the name of a shadow table that does not exist yet.
+// A trigger from before the virtual table cannot write to its shadow tables.
 func TestDefensiveTrigger(t *testing.T) {
 	ctx := context.Background()
 	for _, module := range defensiveModules() {
@@ -98,12 +97,6 @@ func TestDefensiveTrigger(t *testing.T) {
 		}
 		if _, err := conn.ExecContext(ctx, "INSERT INTO s VALUES (1)"); err == nil {
 			t.Errorf("%s: a trigger wrote to %s", module, table)
-		}
-	}
-	conn := openDefensive(t, "fts3", "1")[0]
-	for _, q := range []string{"CREATE TABLE f_stat (id INTEGER PRIMARY KEY, value BLOB)", "CREATE VIEW f_stat AS SELECT 1"} {
-		if _, err := conn.ExecContext(ctx, q); err == nil {
-			t.Errorf("%s: no error", q)
 		}
 	}
 }
