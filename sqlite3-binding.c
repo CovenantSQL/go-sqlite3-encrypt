@@ -267990,7 +267990,6 @@ struct Fts5TransactionState {
 struct Fts5Global {
   fts5_api api;                   /* User visible part of object (see fts5.h) */
   sqlite3 *db;                    /* Associated database connection */
-  i64 iNextId;                    /* Used to allocate unique cursor ids */
   Fts5Auxiliary *pAux;            /* First in list of all aux. functions */
   Fts5TokenizerModule *pTok;      /* First in list of all tokenizer modules */
   Fts5TokenizerModule *pDfltTok;  /* Default tokenizer module */
@@ -268710,7 +268709,9 @@ static int fts5OpenMethod(sqlite3_vtab *pVTab, sqlite3_vtab_cursor **ppCsr){
       pCsr->aColumnSize = (int*)&pCsr[1];
       pCsr->pNext = pGlobal->pCsr;
       pGlobal->pCsr = pCsr;
-      pCsr->iCsrId = ++pGlobal->iNextId;
+      /* go-sqlite3-encrypt: not a counter of the connection, queries can read
+      ** the id. The list begins with the newest cursor, so the id is unique. */
+      pCsr->iCsrId = pCsr->pNext ? pCsr->pNext->iCsrId+1 : 1;
     }else{
       rc = SQLITE_NOMEM;
     }
@@ -269079,10 +269080,8 @@ static int fts5SpecialMatch(
   assert( pTab->p.base.zErrMsg==0 );
   pCsr->ePlan = FTS5_PLAN_SPECIAL;
 
-  if( n==5 && 0==sqlite3_strnicmp("reads", z, n) ){
-    pCsr->iSpecial = sqlite3Fts5IndexReads(pTab->p.pIndex);
-  }
-  else if( n==2 && 0==sqlite3_strnicmp("id", z, n) ){
+  /* go-sqlite3-encrypt: no "reads", it is a counter of the connection */
+  if( n==2 && 0==sqlite3_strnicmp("id", z, n) ){
     pCsr->iSpecial = pCsr->iCsrId;
   }
   else{
