@@ -269777,11 +269777,11 @@ static int fts5SpecialInsert(
       if( bError ){
         rc = SQLITE_ERROR;
       }else{
+        /* go-sqlite3-encrypt: use what is stored, which can be the old value */
+        int rcLoad;
         rc = sqlite3Fts5StorageConfigValue(pTab->pStorage, zCmd, pVal, 0);
-        if( rc!=SQLITE_OK ){
-          /* go-sqlite3-encrypt: load the stored settings again */
-          (void)sqlite3Fts5ConfigLoad(pConfig, pConfig->iCookie);
-        }
+        rcLoad = sqlite3Fts5ConfigLoad(pConfig, pConfig->iCookie);
+        if( rc==SQLITE_OK ) rc = rcLoad;
       }
     }
   }
