@@ -502,3 +502,27 @@ func TestFTS5RebuildCorruptIndex(t *testing.T) {
 		t.Errorf("got %d rows, error %v", n, err)
 	}
 }
+
+// A contentless table with contentless_unindexed=1 has a _content table only if
+// it has an unindexed column.
+func TestFTS5ContentlessUnindexed(t *testing.T) {
+	ctx := context.Background()
+	conn := openFTS5(t, ":memory:")
+	const create = "CREATE VIRTUAL TABLE g USING fts5(a, b UNINDEXED, content='', contentless_unindexed=1)"
+	execFTS5(t, conn, create, "DROP TABLE g",
+		create, "INSERT INTO g(rowid, a, b) VALUES (1, 'one', 'two')", "ALTER TABLE g RENAME TO h")
+	var got string
+	if err := conn.QueryRowContext(ctx, "SELECT b FROM h WHERE h MATCH 'one'").Scan(&got); err != nil || got != "two" {
+		t.Errorf("got %q, error %v, want two", got, err)
+	}
+	execFTS5(t, conn, "DROP TABLE h")
+	var left int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d tables left, error %v", left, err)
+	}
+
+	// Without an unindexed column, somebody else can have a table with that name.
+	execFTS5(t, conn, "CREATE TABLE h_content (x)",
+		"CREATE VIRTUAL TABLE g USING fts5(a, content='', contentless_unindexed=1)",
+		"ALTER TABLE g RENAME TO h", "DROP TABLE h", "SELECT x FROM h_content")
+}
