@@ -98,6 +98,23 @@ func TestDefensiveNamesInUse(t *testing.T) {
 	}
 }
 
+// An FTS3 table makes its _stat table when it merges. A table that is renamed is
+// not in the way of its new name.
+func TestDefensiveStat(t *testing.T) {
+	conn := openDefensive(t, "rtree", "1")[0]
+	for _, q := range []string{
+		"CREATE VIRTUAL TABLE g_stat USING fts3(a)",
+		"ALTER TABLE g_stat RENAME TO g",
+		"INSERT INTO g VALUES ('one')",
+		"INSERT INTO g(g) VALUES ('merge=4,2')",
+		"SELECT * FROM g_stat",
+	} {
+		if _, err := conn.ExecContext(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
 // Copies of a database have the shadow tables too, and their tables work.
 func TestDefensiveCopies(t *testing.T) {
 	ctx := context.Background()
