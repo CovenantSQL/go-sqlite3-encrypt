@@ -51,3 +51,31 @@ func TestFTS4NoMergeAtCommit(t *testing.T) {
 		t.Errorf("segments differ:\n%d commits: %s\n1 commit: %s", docs, index[0], index[1])
 	}
 }
+
+// The first merge of an FTS3 table creates its t_stat table. Only merges use
+// that table, so later rows can be written without it.
+func TestFTS3WriteWithoutStat(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, query := range []string{
+		"CREATE VIRTUAL TABLE t USING fts3(a)",
+		"INSERT INTO t(t) VALUES ('merge=1,2')",
+		"DROP TABLE t_stat",
+		"INSERT INTO t VALUES ('word')",
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM t WHERE t MATCH 'word'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("found %d rows, want 1", n)
+	}
+}
