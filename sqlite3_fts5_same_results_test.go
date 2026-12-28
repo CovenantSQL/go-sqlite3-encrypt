@@ -3,6 +3,7 @@
 package sqlite3
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"slices"
@@ -167,5 +168,33 @@ func TestFTS5RankMoreHitsThanRows(t *testing.T) {
 	}
 	if !rank.Valid || rank.Float64 != -1e-6 {
 		t.Errorf("got %v, want -1e-06", rank)
+	}
+}
+
+func TestFTS5LocaleSameOnEveryConnection(t *testing.T) {
+	ctx := context.Background()
+	var value [2][]byte
+	var conn *sql.Conn
+	for i := range value {
+		conn = openFTS5(t, ":memory:")
+		if err := conn.QueryRowContext(ctx, "SELECT fts5_locale('en_US', 'one')").Scan(&value[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(value[0], value[1]) {
+		t.Errorf("got %x and %x", value[0], value[1])
+	}
+
+	// A value from another connection is a text with a locale too.
+	execFTS5(t, conn, "CREATE VIRTUAL TABLE f USING fts5(a, locale=1)")
+	if _, err := conn.ExecContext(ctx, "INSERT INTO f VALUES (?)", value[0]); err != nil {
+		t.Fatal(err)
+	}
+	var text, locale string
+	if err := conn.QueryRowContext(ctx, "SELECT a, fts5_get_locale(f, 0) FROM f WHERE f MATCH 'one'").Scan(&text, &locale); err != nil {
+		t.Fatal(err)
+	}
+	if text != "one" || locale != "en_US" {
+		t.Errorf("got %q with locale %q", text, locale)
 	}
 }

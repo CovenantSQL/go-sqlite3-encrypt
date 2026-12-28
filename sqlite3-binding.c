@@ -271743,9 +271743,8 @@ static int fts5Init(sqlite3 *db){
     pGlobal->api.xCreateTokenizer_v2 = fts5CreateTokenizer_v2;
     pGlobal->api.xFindTokenizer_v2 = fts5FindTokenizer_v2;
 
-    /* Initialize pGlobal->aLocaleHdr[] to a 128-bit pseudo-random vector.
-    ** The constants below were generated randomly.  */
-    sqlite3_randomness(sizeof(pGlobal->aLocaleHdr), pGlobal->aLocaleHdr);
+    /* go-sqlite3-encrypt: the same pGlobal->aLocaleHdr[] on every connection,
+    ** a query can read it. The constants below were generated randomly.  */
     pGlobal->aLocaleHdr[0] ^= 0xF924976D;
     pGlobal->aLocaleHdr[1] ^= 0x16596E13;
     pGlobal->aLocaleHdr[2] ^= 0x7C80BEAA;
