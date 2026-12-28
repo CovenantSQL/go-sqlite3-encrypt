@@ -210,6 +210,7 @@ func TestFTS5SameIndex(t *testing.T) {
 		{"secure-delete", "", "", "INSERT INTO f(f, rank) VALUES ('secure-delete', 1)", "DELETE FROM f WHERE rowid = 2"},
 		{"name in capitals", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'), ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		{"both names stored", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'); INSERT INTO f_config VALUES ('RANK', 'bm25(2.0)'); INSERT INTO f(f, rank) VALUES ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
+		{"row without a token", ", content='', contentless_delete=1", "INSERT INTO f VALUES ('')", "", "INSERT INTO f VALUES ('one')"},
 	} {
 		var stored [2]string
 		for i := range stored {
@@ -246,6 +247,10 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 50)",
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 'x')",
 			"DELETE FROM f WHERE rowid = 1; INSERT INTO f(f, rank) VALUES ('merge', 1)"},
+		// The statement leaves the rowid that it has picked in f_docsize.
+		{"origin", ", content='', contentless_delete=1, locale=1", "",
+			"INSERT INTO f VALUES (substr(fts5_locale('en_US', 'x'), 1, 18))",
+			"INSERT INTO r SELECT quote(origin) FROM f_docsize"},
 	} {
 		// The connection stays open, is new when the statement fails, or is new after it.
 		var stored [3]string

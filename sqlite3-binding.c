@@ -264207,6 +264207,8 @@ static void fts5IndexFlush(Fts5Index *p){
     }else if( p->nPendingData || p->nContentlessDelete ){
       p->flushRc = p->rc;
     }
+  }else{
+    p->nPendingRow = 0;           /* go-sqlite3-encrypt: rows without tokens */
   }
 }
 
@@ -272828,8 +272830,7 @@ static int fts5StorageNewRowid(Fts5Storage *p, i64 *piRowid){
     sqlite3_stmt *pReplace = 0;
     rc = fts5StorageGetStmt(p, FTS5_STMT_REPLACE_DOCSIZE, &pReplace, 0);
     if( rc==SQLITE_OK ){
-      sqlite3_bind_null(pReplace, 1);
-      sqlite3_bind_null(pReplace, 2);
+      sqlite3_clear_bindings(pReplace);   /* go-sqlite3-encrypt: the origin too */
       sqlite3_step(pReplace);
       rc = sqlite3_reset(pReplace);
     }
