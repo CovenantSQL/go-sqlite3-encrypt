@@ -139253,6 +139253,9 @@ static int tabIsReadOnly(Parse *pParse, Table *pTab){
     return sqlite3WritableSchema(db)==0 && pParse->nested==0;
   }
   assert( pTab->tabFlags & TF_Shadow );
+  /* go-sqlite3-encrypt: in defensive mode triggers never write to shadow tables,
+  ** whichever statement fires them */
+  if( pParse->pTriggerTab && (db->flags & SQLITE_Defensive)!=0 ) return 1;
   return sqlite3ReadOnlyShadowTables(db);
 }
 
