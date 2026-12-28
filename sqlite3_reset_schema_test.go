@@ -1,0 +1,175 @@
+//go:build cgo && !libsqlite3
+
+package sqlite3
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func openResetSchemaConn(t *testing.T, name string) (*sql.Conn, func(string)) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn, func(query string) {
+		t.Helper()
+		if _, err := conn.ExecContext(context.Background(), query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+}
+
+func resetSchema(conn *sql.Conn) error {
+	return conn.Raw(func(c any) error {
+		return c.(*SQLiteConn).ResetSchema()
+	})
+}
+
+func TestResetSchema(t *testing.T) {
+	conn, exec := openResetSchemaConn(t, ":memory:")
+	columns := func() []string {
+		t.Helper()
+		rows, err := conn.QueryContext(context.Background(), "SELECT * FROM f")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cols
+	}
+	exec("CREATE TABLE c (a); CREATE VIRTUAL TABLE f USING fts4(content=c)")
+	exec("DROP TABLE c; CREATE TABLE c (a, b)")
+	if cols := columns(); !reflect.DeepEqual(cols, []string{"a"}) {
+		t.Fatalf("columns before the reset: %v, want [a]", cols)
+	}
+
+	// Open rows still need the schema.
+	rows, err := conn.QueryContext(context.Background(), "SELECT 1 UNION ALL SELECT 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	var sqliteErr Error
+	if err := resetSchema(conn); !errors.As(err, &sqliteErr) || sqliteErr.Code != ErrBusy ||
+		!strings.Contains(err.Error(), "statements in progress") {
+		t.Fatalf("reset with open rows: %v, want an error", err)
+	}
+	if !rows.Next() {
+		t.Fatalf("no second row after the refused reset: %v", rows.Err())
+	}
+	rows.Close()
+
+	if err := resetSchema(conn); err != nil {
+		t.Fatal(err)
+	}
+	if cols := columns(); !reflect.DeepEqual(cols, []string{"a", "b"}) {
+		t.Errorf("columns after the reset: %v, want [a b]", cols)
+	}
+}
+
+// What a full-text table has buffered in the open transaction must not get
+// lost, and must not end up in the index after later rows.
+func TestResetSchemaInTransaction(t *testing.T) {
+	for _, module := range []string{"fts3", "fts4", "fts5"} {
+		t.Run(module, func(t *testing.T) {
+			conn, exec := openResetSchemaConn(t, ":memory:")
+			if _, err := conn.ExecContext(context.Background(), "CREATE VIRTUAL TABLE f USING "+module+"(a)"); err != nil {
+				if module == "fts5" && strings.Contains(err.Error(), "no such module") {
+					t.Skip(err)
+				}
+				t.Fatal(err)
+			}
+			insert, err := conn.PrepareContext(context.Background(), "INSERT INTO f VALUES (?)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer insert.Close()
+			exec("BEGIN")
+			for _, word := range []string{"one", "two", "three"} {
+				if _, err := insert.Exec(word + " same"); err != nil {
+					t.Fatal(err)
+				}
+				if err := resetSchema(conn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("UPDATE f SET a = 'four same' WHERE a = 'two same'")
+			exec("COMMIT")
+			exec("INSERT INTO f(f) VALUES ('integrity-check')")
+			var rowids string
+			if err := conn.QueryRowContext(context.Background(),
+				"SELECT group_concat(rowid) FROM (SELECT rowid FROM f WHERE f MATCH 'same' ORDER BY rowid)").Scan(&rowids); err != nil {
+				t.Fatal(err)
+			}
+			if rowids != "1,2,3" {
+				t.Errorf("found the rows %s, want 1,2,3", rowids)
+			}
+		})
+	}
+}
+
+// A rollback after the reset must still make the connection forget the tables
+// of the transaction, before another connection creates others in their place.
+func TestResetSchemaThenRollback(t *testing.T) {
+	name := "file:" + filepath.Join(t.TempDir(), "test.db")
+	conn, exec := openResetSchemaConn(t, name)
+	_, execOther := openResetSchemaConn(t, name)
+	exec("BEGIN; CREATE TABLE a (x)")
+	if err := resetSchema(conn); err != nil {
+		t.Fatal(err)
+	}
+	exec("INSERT INTO a VALUES (1)")
+	exec("ROLLBACK")
+	execOther("CREATE TABLE b (y); INSERT INTO b VALUES (2)")
+	var x int
+	if err := conn.QueryRowContext(context.Background(), "SELECT x FROM a").Scan(&x); err == nil {
+		t.Errorf("read %d from a table that was rolled back", x)
+	}
+}
+
+// If a table cannot write what it has buffered, the schema stays.
+func TestResetSchemaFails(t *testing.T) {
+	conn, exec := openResetSchemaConn(t, ":memory:")
+	exec("CREATE VIRTUAL TABLE f USING fts4(a)")
+	exec("BEGIN; DROP TABLE f_segments; INSERT INTO f VALUES ('word')")
+	if err := resetSchema(conn); err == nil {
+		t.Error("no error from a table that cannot write")
+	}
+	exec("ROLLBACK")
+	exec("INSERT INTO f VALUES ('word')")
+	if err := resetSchema(conn); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestResetSchemaClosed(t *testing.T) {
+	c, err := (&SQLiteDriver{}).Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.(*SQLiteConn).ResetSchema(); err == nil {
+		t.Error("no error from a closed connection")
+	}
+}

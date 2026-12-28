@@ -200066,6 +200066,38 @@ SQLITE_API void _sqlite3_reset_changes(sqlite3 *db){
 }
 
 /*
+** go-sqlite3-encrypt: forget the schema, as PRAGMA writable_schema=RESET does.
+** If the open transaction has used a virtual table, its object lives on until
+** the transaction ends, next to the one that a later statement connects. So
+** let it first write what it has buffered, as at a savepoint: the new object
+** has to find that, and must not have its own writes overwritten by it.
+*/
+SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
+  int rc;
+  sqlite3_mutex_enter(db->mutex);
+  if( db->nVdbeActive>0 ){
+    rc = SQLITE_BUSY;
+    sqlite3ErrorWithMsg(db, rc,
+        "cannot reset the schema - SQL statements in progress");
+  }else{
+    int iSavepoint = db->nStatement + db->nSavepoint;
+    rc = sqlite3VtabSavepoint(db, SAVEPOINT_BEGIN, iSavepoint);
+    if( rc==SQLITE_OK ){
+      rc = sqlite3VtabSavepoint(db, SAVEPOINT_RELEASE, iSavepoint);
+    }
+    if( rc==SQLITE_OK ){
+      /* A rollback still has to reset the schema of the transaction */
+      u32 mSchemaChange = db->mDbFlags & DBFLAG_SchemaChange;
+      sqlite3ResetAllSchemasOfConnection(db);
+      db->mDbFlags |= mSchemaChange;
+    }
+    sqlite3Error(db, rc);
+  }
+  sqlite3_mutex_leave(db->mutex);
+  return rc;
+}
+
+/*
 ** Return the number of changes in the most recently executed DML
 ** statement.
 */
