@@ -185,6 +185,43 @@ func TestResetSchemaThenRollback(t *testing.T) {
 	}
 }
 
+// A full-text table that is only read after the reset must not keep what it has
+// read from a transaction that is rolled back.
+func TestResetSchemaReadThenRollback(t *testing.T) {
+	for _, module := range []string{"fts3", "fts4", "fts5"} {
+		t.Run(module, func(t *testing.T) {
+			conn, exec := openResetSchemaConn(t, ":memory:")
+			if _, err := conn.ExecContext(context.Background(), "CREATE VIRTUAL TABLE f USING "+module+"(a)"); err != nil {
+				if module == "fts5" && strings.Contains(err.Error(), "no such module") {
+					t.Skip(err)
+				}
+				t.Fatal(err)
+			}
+			count := func(want int) {
+				t.Helper()
+				var n int
+				if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'word'").Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n != want {
+					t.Errorf("found %d rows, want %d", n, want)
+				}
+			}
+			exec("INSERT INTO f VALUES ('word')")
+			exec("BEGIN; INSERT INTO f VALUES ('word')")
+			if err := resetSchema(conn); err != nil {
+				t.Fatal(err)
+			}
+			count(2)
+			exec("ROLLBACK")
+			count(1)
+			exec("INSERT INTO f VALUES ('word')")
+			exec("INSERT INTO f(f) VALUES ('integrity-check')")
+			count(2)
+		})
+	}
+}
+
 // If a table cannot write what it has buffered, the schema stays.
 func TestResetSchemaFails(t *testing.T) {
 	conn, exec := openResetSchemaConn(t, ":memory:")

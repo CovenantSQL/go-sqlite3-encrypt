@@ -200090,10 +200090,11 @@ SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
         "cannot reset the schema - SQL statements in progress");
   }else{
     if( rc==SQLITE_OK ){
-      /* A rollback still has to reset the schema of the transaction */
-      u32 mSchemaChange = db->mDbFlags & DBFLAG_SchemaChange;
       sqlite3ResetAllSchemasOfConnection(db);
-      db->mDbFlags |= mSchemaChange;
+      /* A rollback has to reset the schema again: the transaction may have
+      ** changed it, and a virtual table that is only read from now on is not
+      ** told about the rollback */
+      if( !db->autoCommit ) db->mDbFlags |= DBFLAG_SchemaChange;
     }
     sqlite3Error(db, rc);
   }
