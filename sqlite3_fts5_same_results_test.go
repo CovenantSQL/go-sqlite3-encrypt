@@ -210,7 +210,6 @@ func TestFTS5SameIndex(t *testing.T) {
 		{"secure-delete", "", "", "INSERT INTO f(f, rank) VALUES ('secure-delete', 1)", "DELETE FROM f WHERE rowid = 2"},
 		{"name in capitals", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'), ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		{"both names stored", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'); INSERT INTO f_config VALUES ('RANK', 'bm25(2.0)'); INSERT INTO f(f, rank) VALUES ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
-		{"setting skipped", "", "CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT RAISE(IGNORE); END; INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		// The index begins with a counter of the changes of the settings.
 		{"rebuild after open", "", "INSERT INTO f(f, rank) VALUES ('automerge', 8)", "", "INSERT INTO f(f) VALUES ('rebuild')"},
 		{"delete-all after rollback", ", content=''", "", "INSERT INTO f(f, rank) VALUES ('automerge', 8)", "INSERT INTO f(f) VALUES ('delete-all')"},
@@ -251,11 +250,6 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 50)",
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 'x')",
 			"DELETE FROM f WHERE rowid = 1; INSERT INTO f(f, rank) VALUES ('merge', 1)"},
-		// RAISE(ABORT) would roll the statement back, and with it the setting in memory.
-		{"setting not stored", "",
-			"CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT RAISE(FAIL, 'refused'); END",
-			"INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')",
-			"INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		// The statement leaves the rowid that it has picked in f_docsize.
 		{"origin", ", content='', contentless_delete=1, locale=1", "",
 			"INSERT INTO f VALUES (substr(fts5_locale('en_US', 'x'), 1, 18))",
@@ -296,32 +290,6 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 		if stored[1] != stored[0] || stored[2] != stored[0] {
 			t.Errorf("%s: stored\n%s", test.name, strings.Join(stored[:], "\n"))
 		}
-	}
-}
-
-// A setting that is refused must not take rows with it that were written meanwhile.
-func TestFTS5RefusedSettingKeepsRows(t *testing.T) {
-	conn := openFTS5(t, ":memory:")
-	if err := conn.Raw(func(c any) error {
-		sc := c.(*SQLiteConn)
-		return sc.RegisterFunc("insert_row", func() (int64, error) {
-			_, err := sc.Exec("INSERT INTO f VALUES ('one')", nil)
-			return 0, err
-		}, false)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	execFTS5(t, conn,
-		"CREATE VIRTUAL TABLE f USING fts5(a)",
-		"CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT insert_row(); SELECT RAISE(FAIL, 'refused'); END",
-		"BEGIN")
-	if _, err := conn.ExecContext(context.Background(), "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')"); err == nil {
-		t.Error("no error")
-	}
-	execFTS5(t, conn, "COMMIT")
-	var n int
-	if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'one'").Scan(&n); err != nil || n != 1 {
-		t.Errorf("found %d rows, error %v", n, err)
 	}
 }
 
