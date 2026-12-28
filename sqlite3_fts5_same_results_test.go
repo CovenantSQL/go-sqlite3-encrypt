@@ -298,6 +298,32 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 	}
 }
 
+// A setting that is refused must not take rows with it that were written meanwhile.
+func TestFTS5RefusedSettingKeepsRows(t *testing.T) {
+	conn := openFTS5(t, ":memory:")
+	if err := conn.Raw(func(c any) error {
+		sc := c.(*SQLiteConn)
+		return sc.RegisterFunc("insert_row", func() (int64, error) {
+			_, err := sc.Exec("INSERT INTO f VALUES ('one')", nil)
+			return 0, err
+		}, false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)",
+		"CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT insert_row(); SELECT RAISE(FAIL, 'refused'); END",
+		"BEGIN")
+	if _, err := conn.ExecContext(context.Background(), "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')"); err == nil {
+		t.Error("no error")
+	}
+	execFTS5(t, conn, "COMMIT")
+	var n int
+	if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'one'").Scan(&n); err != nil || n != 1 {
+		t.Errorf("found %d rows, error %v", n, err)
+	}
+}
+
 // The name of a setting must not depend on functions of the application.
 func TestFTS5SettingName(t *testing.T) {
 	conn := openFTS5(t, ":memory:")
