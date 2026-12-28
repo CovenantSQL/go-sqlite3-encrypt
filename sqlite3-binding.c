@@ -272694,6 +272694,15 @@ static int sqlite3Fts5StorageDeleteAll(Fts5Storage *p){
   Fts5Config *pConfig = p->pConfig;
   int rc;
 
+  /* go-sqlite3-encrypt: load the cookie, sqlite3Fts5IndexReinit() stores it.
+  ** Go on without it if the index is corrupt, it gets replaced. */
+  rc = sqlite3Fts5IndexLoadConfig(p->pIndex);
+  if( rc==FTS5_CORRUPT ){
+    sqlite3_free(*pConfig->pzErrmsg);
+    *pConfig->pzErrmsg = 0;
+  }else if( rc!=SQLITE_OK ){
+    return rc;
+  }
   p->bTotalsValid = 0;
 
   /* Delete the contents of the %_data and %_docsize tables. */
@@ -272723,6 +272732,8 @@ static int sqlite3Fts5StorageDeleteAll(Fts5Storage *p){
   if( rc==SQLITE_OK ){
     rc = sqlite3Fts5StorageConfigValue(p, "version", 0, FTS5_CURRENT_VERSION);
   }
+  /* go-sqlite3-encrypt: 'rebuild' can fail after this, without a rollback */
+  if( rc==SQLITE_OK ) pConfig->iVersion = FTS5_CURRENT_VERSION;
   return rc;
 }
 

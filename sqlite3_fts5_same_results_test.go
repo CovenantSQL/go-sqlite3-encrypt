@@ -210,6 +210,9 @@ func TestFTS5SameIndex(t *testing.T) {
 		{"secure-delete", "", "", "INSERT INTO f(f, rank) VALUES ('secure-delete', 1)", "DELETE FROM f WHERE rowid = 2"},
 		{"name in capitals", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'), ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		{"both names stored", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'); INSERT INTO f_config VALUES ('RANK', 'bm25(2.0)'); INSERT INTO f(f, rank) VALUES ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
+		// The index begins with a counter of the changes of the settings.
+		{"rebuild after open", "", "INSERT INTO f(f, rank) VALUES ('automerge', 8)", "", "INSERT INTO f(f) VALUES ('rebuild')"},
+		{"delete-all after rollback", ", content=''", "", "INSERT INTO f(f, rank) VALUES ('automerge', 8)", "INSERT INTO f(f) VALUES ('delete-all')"},
 		{"row without a token", ", content='', contentless_delete=1", "INSERT INTO f VALUES ('')", "", "INSERT INTO f VALUES ('one')"},
 	} {
 		var stored [2]string
@@ -251,6 +254,14 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 		{"origin", ", content='', contentless_delete=1, locale=1", "",
 			"INSERT INTO f VALUES (substr(fts5_locale('en_US', 'x'), 1, 18))",
 			"INSERT INTO r SELECT quote(origin) FROM f_docsize"},
+		{"rebuild", ", content='c'",
+			`CREATE TABLE c (a);
+			INSERT INTO c VALUES ('one'), ('one two'), ('two three');
+			INSERT INTO f(f, rank) VALUES ('secure-delete', 1);
+			DELETE FROM f WHERE rowid = 1;
+			INSERT INTO c VALUES (substr(fts5_locale('en_US', 'x'), 1, 18))`,
+			"INSERT INTO f(f) VALUES ('rebuild')",
+			"DELETE FROM f WHERE rowid = 2"},
 	} {
 		// The connection stays open, is new when the statement fails, or is new after it.
 		var stored [3]string
@@ -388,5 +399,50 @@ func TestFTS5SettingsOfOtherConnection(t *testing.T) {
 	}
 	if stored[0] != stored[1] {
 		t.Errorf("stored\n%s\nand\n%s", stored[0], stored[1])
+	}
+}
+
+// The command also sets the version of the index back, which a connection that
+// was open before must see.
+func TestFTS5RebuildOnOtherConnection(t *testing.T) {
+	var stored [2]string
+	for i := range stored {
+		name := filepath.Join(t.TempDir(), "test.db")
+		conn := openFTS5(t, name)
+		execFTS5(t, conn,
+			"CREATE VIRTUAL TABLE f USING fts5(a)",
+			"CREATE TABLE r (a)",
+			"INSERT INTO f VALUES ('one'), ('one two'), ('two three')",
+			"INSERT INTO f(f, rank) VALUES ('secure-delete', 1)",
+			"DELETE FROM f WHERE rowid = 1")
+		execFTS5(t, openFTS5(t, name), "INSERT INTO f(f) VALUES ('rebuild')")
+		if i == 1 {
+			conn = openFTS5(t, name)
+		}
+		execFTS5(t, conn, "DELETE FROM f WHERE rowid = 2")
+		stored[i] = storedFTS5(t, conn)
+	}
+	if stored[0] != stored[1] {
+		t.Errorf("stored\n%s\nand\n%s", stored[0], stored[1])
+	}
+}
+
+func TestFTS5RebuildAfterError(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "test.db")
+	conn := openFTS5(t, name)
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)",
+		"CREATE TABLE r (a)",
+		"INSERT INTO f VALUES ('one')",
+		"INSERT INTO f(f, rank) VALUES ('automerge', 8)")
+	want := storedFTS5(t, conn)
+	conn = openFTS5(t, name)
+	execFTS5(t, conn, "SELECT a FROM f WHERE 0") // opens the table
+	failFTS5Load(t, conn, 2)                     // the first one begins the transaction
+	if _, err := conn.ExecContext(context.Background(), "INSERT INTO f(f) VALUES ('rebuild')"); err == nil {
+		t.Error("no error")
+	}
+	if got := storedFTS5(t, conn); got != want {
+		t.Errorf("stored\n%s\nwant\n%s", got, want)
 	}
 }
