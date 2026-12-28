@@ -136818,15 +136818,15 @@ SQLITE_PRIVATE void sqlite3CreateIndex(
   pDb = &db->aDb[iDb];
 
   assert( pTab!=0 );
-  if( (sqlite3StrNICmp(pTab->zName, "sqlite_", 7)==0
-       /* go-sqlite3-encrypt: a REPLACE into a shadow table with another unique
-       ** index can delete rows the virtual table needs */
-       || ((pTab->tabFlags & TF_Shadow)!=0 && sqlite3ReadOnlyShadowTables(db)))
-       && db->init.busy==0
-       && pTblName!=0
-  ){
-    sqlite3ErrorMsg(pParse, "table %s may not be indexed", pTab->zName);
-    goto exit_create_index;
+  /* go-sqlite3-encrypt: this check is the one of SQLite 3.55.0, where defensive
+  ** mode blocks CREATE INDEX on shadow tables. Drop the change with 3.55.0. */
+  if( db->init.busy==0 ){
+    if( (sqlite3StrNICmp(pTab->zName, "sqlite_", 7)==0 && pTblName!=0)
+     || ((pTab->tabFlags & TF_Shadow)!=0 && sqlite3ReadOnlyShadowTables(db))
+    ){
+      sqlite3ErrorMsg(pParse, "table %s may not be indexed", pTab->zName);
+      goto exit_create_index;
+    }
   }
 #ifndef SQLITE_OMIT_VIEW
   if( IsView(pTab) ){
