@@ -28,11 +28,21 @@ func TestDefensiveIndex(t *testing.T) {
 }
 
 // A connection that still knows a table as a shadow table reads the schema again.
-func TestDefensiveIndexAfterChange(t *testing.T) {
-	conns := openDefensive(t, "fts3", "1")
-	for i, q := range []string{"DROP TABLE f", "CREATE TABLE f_segdir (root)", "CREATE INDEX i ON f_segdir (root)"} {
-		if _, err := conns[1-i/2].ExecContext(context.Background(), q); err != nil {
-			t.Fatalf("%s: %v", q, err)
+func TestDefensiveAfterChange(t *testing.T) {
+	for _, q := range []string{
+		"INSERT INTO f_segdir VALUES (1)",
+		"CREATE INDEX i ON f_segdir (root)",
+		"CREATE TRIGGER t AFTER INSERT ON f_segdir BEGIN SELECT 1; END",
+		"CREATE TRIGGER t AFTER INSERT ON s BEGIN INSERT INTO f_segdir VALUES (1); END",
+		"CREATE TABLE f_stat (a)",
+		"ALTER TABLE f_segdir RENAME TO g",
+		"DROP TABLE f_segdir",
+	} {
+		conns := openDefensive(t, "fts3", "1")
+		for i, q := range []string{"CREATE TABLE s (a)", "DROP TABLE f", "CREATE TABLE f_segdir (root)", q} {
+			if _, err := conns[(i+1)/2%2].ExecContext(context.Background(), q); err != nil {
+				t.Errorf("%s: %v", q, err)
+			}
 		}
 	}
 }

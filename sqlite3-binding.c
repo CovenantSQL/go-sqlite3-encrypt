@@ -135342,7 +135342,6 @@ SQLITE_PRIVATE int sqlite3ShadowNameInUse(Parse *pParse, Table *pTab, char *zNam
     if( pOther!=pTab && sqlite3IsShadowTableOf(pParse->db, &sNew, pOther->zName) ){
       /* pOther is not named, as the order of the hash table differs */
       sqlite3ErrorMsg(pParse, "name of a shadow table of %s is in use", zName);
-      pParse->checkSchema = 1;
       return 1;
     }
   }
@@ -136301,6 +136300,9 @@ SQLITE_PRIVATE int sqlite3ReadOnlyShadowTables(sqlite3 *db){
    && db->nVdbeExec==0
    && !sqlite3VtabInSync(db)
   ){
+    /* go-sqlite3-encrypt: if the statement is refused, check that the schema is
+    ** not an old one. Another connection can have changed the shadow tables. */
+    db->pParse->checkSchema = 1;
     return 1;
   }
 #endif
@@ -136874,14 +136876,12 @@ SQLITE_PRIVATE void sqlite3CreateIndex(
 
   assert( pTab!=0 );
   /* go-sqlite3-encrypt: this check is the one of SQLite 3.55.0, where defensive
-  ** mode blocks CREATE INDEX on shadow tables. Drop the change with 3.55.0, but
-  ** not checkSchema: it lets SQLite try again if the schema was an old one. */
+  ** mode blocks CREATE INDEX on shadow tables. Drop the change with 3.55.0. */
   if( db->init.busy==0 ){
     if( (sqlite3StrNICmp(pTab->zName, "sqlite_", 7)==0 && pTblName!=0)
      || ((pTab->tabFlags & TF_Shadow)!=0 && sqlite3ReadOnlyShadowTables(db))
     ){
       sqlite3ErrorMsg(pParse, "table %s may not be indexed", pTab->zName);
-      pParse->checkSchema = 1;
       goto exit_create_index;
     }
   }
