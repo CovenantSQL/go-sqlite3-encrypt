@@ -40,7 +40,7 @@ func TestFTS4ExistingStat(t *testing.T) {
 						continue
 					}
 
-					// An FTS3 table makes its own %_stat table at the first merge.
+					// An FTS3 table makes its own %_stat table when it merges.
 					exec("INSERT INTO f(f) VALUES ('merge=4,2')")
 					exec("DROP " + kind + " g_stat")
 					exec("ALTER TABLE f RENAME TO g")

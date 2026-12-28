@@ -201737,8 +201737,8 @@ SQLITE_PRIVATE void sqlite3Fts3CreateStatTable(int *pRc, Fts3Table *p){
 
 /*
 ** go-sqlite3-encrypt: a %_stat table or view that exists before the FTS table
-** is an error, as it is for the other backing store tables. Otherwise the FTS
-** table would use it, with the triggers and indexes it has.
+** is an error, as for the other backing store tables that it creates. Otherwise
+** the FTS table would use it, with the triggers and indexes it has.
 */
 static int fts3CheckNoStat(Fts3Table *p, const char *zName){
   int rc = SQLITE_OK;

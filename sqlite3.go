@@ -1293,7 +1293,8 @@ func (c *SQLiteConn) begin(ctx context.Context) (driver.Tx, error) {
 //	_defensive=Boolean
 //	  When enabled, SQL statements cannot write directly to the shadow tables of
 //	  virtual tables, and "PRAGMA writable_schema=ON", "PRAGMA journal_mode=OFF"
-//	  and, from SQLite 3.40.0 on, "PRAGMA schema_version=N" have no effect.
+//	  and "PRAGMA schema_version=N" have no effect. Older versions of the system
+//	  SQLite cover less.
 //	  https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive
 //
 //	_defer_foreign_keys=Boolean | _defer_fk=Boolean
