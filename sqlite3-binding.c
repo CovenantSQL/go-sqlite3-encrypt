@@ -169778,6 +169778,15 @@ SQLITE_PRIVATE int sqlite3VtabBegin(sqlite3 *db, VTable *pVTab){
     /* If pVtab is already in the aVTrans array, return early */
     for(i=0; i<db->nVTrans; i++){
       if( db->aVTrans[i]==pVTab ){
+        /* go-sqlite3-encrypt: move it to the end, so that full-text tables
+        ** write in the order of their last changes, whatever ran before in
+        ** the transaction. Not for a statement that a virtual table runs, as
+        ** FTS3 does while sqlite3VtabSavepoint() goes through the array. */
+        if( db->nVdbeExec==1 ){
+          memmove(&db->aVTrans[i], &db->aVTrans[i+1],
+                  sizeof(VTable*)*(db->nVTrans-i-1));
+          db->aVTrans[db->nVTrans-1] = pVTab;
+        }
         return SQLITE_OK;
       }
     }
