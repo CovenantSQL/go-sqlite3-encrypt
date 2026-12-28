@@ -278378,15 +278378,6 @@ static int sqlite3Fts5StorageDeleteAll(Fts5Storage *p){
   Fts5Config *pConfig = p->pConfig;
   int rc;
 
-  /* go-sqlite3-encrypt: load the cookie, sqlite3Fts5IndexReinit() stores it.
-  ** Go on without it if the index is corrupt, it gets replaced. */
-  rc = sqlite3Fts5IndexLoadConfig(p->pIndex);
-  if( rc==FTS5_CORRUPT ){
-    sqlite3_free(*pConfig->pzErrmsg);
-    *pConfig->pzErrmsg = 0;
-  }else if( rc!=SQLITE_OK ){
-    return rc;
-  }
   p->bTotalsValid = 0;
   rc = sqlite3Fts5IndexReadCookie(p->pIndex, &pConfig->iCookie);
 

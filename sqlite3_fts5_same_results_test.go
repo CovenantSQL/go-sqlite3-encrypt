@@ -506,7 +506,7 @@ func TestFTS5RebuildAfterError(t *testing.T) {
 	want := storedFTS5(t, conn)
 	conn = openFTS5(t, name)
 	execFTS5(t, conn, "SELECT a FROM f WHERE 0", "BEGIN") // opens the table
-	failFTS5Load(t, conn, 2)                              // the first one is at the start of a write
+	failFTS5Load(t, conn, 1)                              // at the start of the write
 	if _, err := conn.ExecContext(context.Background(), "INSERT INTO f(f) VALUES ('rebuild')"); err == nil {
 		t.Error("no error")
 	}
