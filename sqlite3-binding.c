@@ -272190,12 +272190,7 @@ static int sqlite3Fts5DropAll(Fts5Config *pConfig){
         pConfig->zDb, pConfig->zName
     );
   }
-  /* go-sqlite3-encrypt: FTS5_CONTENT_UNINDEXED here and in the function for the
-  ** rename. SQLite 3.55.0 checks bContentlessUnindexed, which is also set if the
-  ** table has no unindexed column and so no %_content table to rename. */
-  if( rc==SQLITE_OK && (pConfig->eContent==FTS5_CONTENT_NORMAL
-                     || pConfig->eContent==FTS5_CONTENT_UNINDEXED)
-  ){
+  if( rc==SQLITE_OK && pConfig->eContent==FTS5_CONTENT_NORMAL ){
     rc = fts5ExecPrintf(pConfig->db, 0,
         "DROP TABLE IF EXISTS %Q.'%q_content';",
         pConfig->zDb, pConfig->zName
@@ -272228,9 +272223,7 @@ static int sqlite3Fts5StorageRename(Fts5Storage *pStorage, const char *zName){
   if( pConfig->bColumnsize ){
     fts5StorageRenameOne(pConfig, &rc, "docsize", zName);
   }
-  if( pConfig->eContent==FTS5_CONTENT_NORMAL
-   || pConfig->eContent==FTS5_CONTENT_UNINDEXED
-  ){
+  if( pConfig->eContent==FTS5_CONTENT_NORMAL ){
     fts5StorageRenameOne(pConfig, &rc, "content", zName);
   }
   return rc;
