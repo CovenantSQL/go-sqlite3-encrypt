@@ -102,6 +102,37 @@ func TestFTS5CursorID(t *testing.T) {
 	next(three, "[three] one")
 }
 
+// An fts5vocab table finds its FTS5 table by the ID of a cursor. This cursor must
+// not take the ID of an older one that is still in use.
+func TestFTS5Vocab(t *testing.T) {
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)", "CREATE VIRTUAL TABLE vf USING fts5vocab(f, 'row')",
+		"CREATE VIRTUAL TABLE g USING fts5(a)", "CREATE VIRTUAL TABLE vg USING fts5vocab(g, 'row')",
+		"INSERT INTO f VALUES ('one'), ('one two')", "INSERT INTO g VALUES ('three')")
+	rows, err := conn.QueryContext(context.Background(), `SELECT highlight(f, 0, '[', ']') || ' ' || vf.term || vf.cnt || vg.term || vg.cnt
+		FROM f CROSS JOIN vf CROSS JOIN vg WHERE f MATCH 'one'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"[one] one2three1", "[one] two1three1", "[one] two one2three1", "[one] two two1three1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestFTS5NoReadCount(t *testing.T) {
 	conn := openFTS5(t, ":memory:")
 	execFTS5(t, conn, "CREATE VIRTUAL TABLE f USING fts5(a)")
