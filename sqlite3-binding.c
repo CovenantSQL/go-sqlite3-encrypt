@@ -269459,8 +269459,7 @@ static int fts5FlushSecureDelete(
   int nTerm,
   i64 iRowid
 ){
-  const int f = FTS5INDEX_QUERY_SKIPHASH;
-  Fts5Iter *pIter = 0;            /* Used to find term instance */
+  int iLvl, iSeg;
 
   /* If the version number has not been set to SECUREDELETE, do so now. */
   if( p->pConfig->iVersion!=FTS5_CURRENT_VERSION_SECUREDELETE ){
@@ -269480,23 +269479,29 @@ static int fts5FlushSecureDelete(
     }
   }
 
-  fts5MultiIterNew(p, pStruct, f, 0, (const u8*)zTerm, nTerm, -1, 0, &pIter);
-  if( fts5MultiIterEof(p, pIter)==0 ){
-    i64 iThis = fts5MultiIterRowid(pIter);
-    if( iThis<iRowid ){
-      fts5MultiIterNextFrom(p, pIter, iRowid);
-    }
-
-    if( p->rc==SQLITE_OK
-     && fts5MultiIterEof(p, pIter)==0
-     && iRowid==fts5MultiIterRowid(pIter)
-    ){
-      Fts5SegIter *pSeg = &pIter->aSeg[pIter->aFirst[1].iFirst];
-      fts5DoSecureDelete(p, pSeg);
+  /* go-sqlite3-encrypt: remove the entry from all segments, not only from the
+  ** newest that has it. If a rowid was deleted and inserted again, a merge can
+  ** drop the delete flag that hides the older entry from then on. */
+  for(iLvl=0; iLvl<pStruct->nLevel; iLvl++){
+    Fts5StructureLevel *pLvl = &pStruct->aLevel[iLvl];
+    for(iSeg=0; iSeg<pLvl->nSeg && p->rc==SQLITE_OK; iSeg++){
+      Fts5SegIter iter;
+      fts5SegIterSeekInit(
+          p, (const u8*)zTerm, nTerm, 0, &pLvl->aSeg[iSeg], &iter
+      );
+      while( p->rc==SQLITE_OK && iter.pLeaf && iter.iRowid<iRowid ){
+        if( iter.pDlidx ){
+          fts5SegIterNextFrom(p, &iter, iRowid);
+        }else{
+          iter.xNext(p, &iter, 0);
+        }
+      }
+      if( p->rc==SQLITE_OK && iter.pLeaf && iter.iRowid==iRowid ){
+        fts5DoSecureDelete(p, &iter);
+      }
+      fts5SegIterClear(&iter);
     }
   }
-
-  fts5MultiIterFree(pIter);
   return p->rc;
 }
 

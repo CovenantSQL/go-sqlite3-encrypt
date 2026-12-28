@@ -534,6 +534,65 @@ func TestFTS5RebuildCorruptIndex(t *testing.T) {
 	}
 }
 
+// With secure-delete, FTS5 removes the entries of a deleted row from the index
+// instead of adding delete flags. That must not change what a search finds.
+func TestFTS5SecureDelete(t *testing.T) {
+	const (
+		rows  = "WITH RECURSIVE i(x) AS (VALUES (1) UNION ALL SELECT x + 1 FROM i WHERE x < 400) INSERT INTO f(rowid, a) SELECT x, "
+		text  = "'one two three four five six seven'"
+		on    = "INSERT INTO f(f, rank) VALUES ('secure-delete', 1)"
+		count = "SELECT count(*) FROM f WHERE f MATCH "
+	)
+	for _, c := range []struct {
+		name, options, query string
+		want                 int
+		writes               []string
+	}{
+		{"detail=none", ", detail=none", count + "'one'", 1, []string{
+			"INSERT INTO f(rowid, a) VALUES (1, 'one'), (2, 'one')",
+			"REPLACE INTO f(rowid, a) VALUES (1, 'one'), (2, 'one')",
+			on, "DELETE FROM f WHERE rowid = 1"}},
+		{"page with the next word", "", count + "'a AND b'", 0, []string{
+			rows + "iif(x <= 200, 'a', 'b') FROM i",
+			on, "DELETE FROM f WHERE rowid BETWEEN 100 AND 200"}},
+		{"doclist-index of a deleted word", "", count + "'c AND a'", 4, []string{
+			rows + "iif(x % 100 = 0, 'a c', iif(x < 300, 'b c', 'c')) FROM i",
+			on, "DELETE FROM f WHERE a = 'b c'"}},
+		{"long position list", "", "SELECT count(*) FROM f_data WHERE instr(block, '0one')", 1, []string{
+			"INSERT INTO f(rowid, a) VALUES (1, 'one')",
+			on, "UPDATE f SET a = replace(printf('%.150c', 'x'), 'x', 'one ')"}},
+		{"older entry after a merge", "", count + "'one AND seven'", 399, []string{
+			rows + text + " FROM i", "INSERT INTO f(rowid, a) VALUES (401, 'one')", "INSERT INTO f(f) VALUES ('optimize')",
+			"DELETE FROM f WHERE rowid = 1", "INSERT INTO f(rowid, a) VALUES (1, " + text + ")",
+			"INSERT INTO f(f, rank) VALUES ('merge', 100)",
+			on, "DELETE FROM f WHERE rowid = 1"}},
+		{"older entry after a part of a merge", "", count + "'one AND seven'", 399, []string{
+			rows + text + " FROM i", "INSERT INTO f(rowid, a) VALUES (401, 'one')", "INSERT INTO f(f) VALUES ('optimize')",
+			"DELETE FROM f WHERE rowid = 1", "INSERT INTO f(rowid, a) VALUES (1, " + text + ")",
+			"INSERT INTO f(f, rank) VALUES ('merge', 1)",
+			on, "DELETE FROM f WHERE rowid = 1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			conn := openFTS5(t, ":memory:")
+			execFTS5(t, conn,
+				"CREATE VIRTUAL TABLE f USING fts5(a"+c.options+")",
+				"INSERT INTO f(f, rank) VALUES ('pgsz', 32)",
+				"INSERT INTO f(f, rank) VALUES ('usermerge', 2)")
+			execFTS5(t, conn, c.writes...)
+			var got int
+			if err := conn.QueryRowContext(context.Background(), c.query).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Errorf("%s: got %d, want %d", c.query, got, c.want)
+			}
+			if _, err := conn.ExecContext(context.Background(), "INSERT INTO f(f) VALUES ('integrity-check')"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 const createContentlessUnindexed = "CREATE VIRTUAL TABLE g USING fts5(a, b UNINDEXED, content='', contentless_unindexed=1)"
 
 func TestFTS5ContentlessUnindexedDrop(t *testing.T) {
