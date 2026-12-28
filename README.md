@@ -21,6 +21,7 @@ Pass the key in the DSN, `sql.Open("sqlite3", "file:test.db?_crypto_key=secret")
 For results that do not depend on when or where a query runs, as when several replicas execute the same statements:
 
 - `vfs=nocurrenttime` in the DSN uses a copy of the default VFS without the current time, so `'now'`, date and time functions called without a time value, and the `CURRENT_*` keywords give NULL.
+- `_defensive=1` in the DSN turns on the [defensive mode](https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive) of SQLite, in which statements cannot write directly to the shadow tables of full-text and R-Tree tables. FTS5 keeps parts of its shadow tables in memory, so the results after such a write depend on when a connection was opened.
 - The `sqlite_omit_localtime` build tag removes the `localtime` and `utc` modifiers, which depend on the time zone of the host; they give NULL as well. The tag only changes the bundled SQLite, so with the `libsqlite3` tag, opening a database fails unless the system SQLite is built with `SQLITE_OMIT_LOCALTIME`.
 
 Without a current time, a column declared `NOT NULL DEFAULT CURRENT_TIMESTAMP` cannot get its default, and inserts that rely on it fail. SQLite also skips the profile callbacks of statements, so `sqlite_trace` profile events and SQLCipher's `PRAGMA cipher_profile` report nothing.
@@ -30,7 +31,7 @@ Without a current time, a column declared `NOT NULL DEFAULT CURRENT_TIMESTAMP` c
 - `sqlite3-binding.c`, `sqlite3-binding.h` and `sqlite3ext.h` are generated from the SQLCipher sources. Local changes in them are marked with `go-sqlite3-encrypt`. The `upgrade` tool, which replaces them with the official SQLite amalgamation, is removed.
 - The LibTomCrypt sources SQLCipher needs: the `tomcrypt*.h` headers and the `.c` files whose names do not start with `sqlite3`.
 - SQLite does not pick random rowids or column names, so that replicas get the same ones. When a table has a row with the largest rowid, 9223372036854775807, an insert without a rowid fails with `SQLITE_FULL`, as it does with `AUTOINCREMENT`; the error can roll back the open transaction. When a subquery or `CREATE TABLE ... AS SELECT` has more than five columns of the same name, SQLite numbers the rest by their position. With the `libsqlite3` build tag, the system SQLite still picks random values.
-- `sqlite3.go` defines the SQLCipher compile options, turns off the default logging of SQLCipher to stderr, and adds the `_crypto_key` DSN parameter.
+- `sqlite3.go` defines the SQLCipher compile options, turns off the default logging of SQLCipher to stderr, and adds the `_crypto_key` and `_defensive` DSN parameters.
 - `Exec` without arguments reports missing arguments again, which go-sqlite3 v1.14.52 does not.
 - The `automerge=N` setting of FTS3 and FTS4 tables has no effect. The amount of that merge depends on where a transaction ends. SQLite also writes buffered terms at a savepoint or commit, and merges a level of the index once it has 16 segments, so replicas can only be sure of equal shadow tables if they have the same savepoints or commits after each write. The `merge=X,Y` and `optimize` commands still work. The system SQLite of the `libsqlite3` build tag is not changed.
 - `sqlite3_nocurrenttime.go` adds the `nocurrenttime` VFS, and `sqlite3_opt_omit_localtime.go` the `sqlite_omit_localtime` tag.
@@ -171,6 +172,7 @@ Boolean values can be one of:
 | Auto Vacuum | `_auto_vacuum` \| `_vacuum` | <ul><li>`0` \| `none`</li><li>`1` \| `full`</li><li>`2` \| `incremental`</li></ul> | For more information see [PRAGMA auto_vacuum](https://www.sqlite.org/pragma.html#pragma_auto_vacuum) |
 | Busy Timeout | `_busy_timeout` \| `_timeout` | `int` | Specify value for sqlite3_busy_timeout. For more information see [PRAGMA busy_timeout](https://www.sqlite.org/pragma.html#pragma_busy_timeout) |
 | Case Sensitive LIKE | `_case_sensitive_like` \| `_cslike` | `boolean` | For more information see [PRAGMA case_sensitive_like](https://www.sqlite.org/pragma.html#pragma_case_sensitive_like) |
+| Defensive Mode | `_defensive` | `boolean` | Statements cannot write directly to the shadow tables of virtual tables, and `PRAGMA writable_schema=ON`, `PRAGMA journal_mode=OFF` and `PRAGMA schema_version=N` have no effect. For more information see [SQLITE_DBCONFIG_DEFENSIVE](https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive) |
 | Defer Foreign Keys | `_defer_foreign_keys` \| `_defer_fk` | `boolean` | For more information see [PRAGMA defer_foreign_keys](https://www.sqlite.org/pragma.html#pragma_defer_foreign_keys) |
 | Foreign Keys | `_foreign_keys` \| `_fk` | `boolean` | For more information see [PRAGMA foreign_keys](https://www.sqlite.org/pragma.html#pragma_foreign_keys) |
 | Ignore CHECK Constraints | `_ignore_check_constraints` | `boolean` | For more information see [PRAGMA ignore_check_constraints](https://www.sqlite.org/pragma.html#pragma_ignore_check_constraints) |

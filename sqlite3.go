@@ -75,6 +75,15 @@ _sqlite3_open_v2(const char *filename, sqlite3 **ppDb, int flags, const char *zV
 }
 
 static int
+_sqlite3_defensive(sqlite3 *db, int on) {
+#ifdef SQLITE_DBCONFIG_DEFENSIVE
+  return sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, on, (int*)0);
+#else
+  return SQLITE_ERROR;
+#endif
+}
+
+static int
 _sqlite3_bind_text(sqlite3_stmt *stmt, int n, char *p, sqlite3_uint64 np) {
   return sqlite3_bind_text64(stmt, n, p, np, SQLITE_TRANSIENT, SQLITE_UTF8);
 }
@@ -1281,6 +1290,12 @@ func (c *SQLiteConn) begin(ctx context.Context) (driver.Tx, error) {
 //	  Default or disabled the LIKE operation is case-insensitive.
 //	  When enabling this options behaviour of LIKE will become case-sensitive.
 //
+//	_defensive=Boolean
+//	  When enabled, SQL statements cannot write directly to the shadow tables of
+//	  virtual tables, and "PRAGMA writable_schema=ON", "PRAGMA journal_mode=OFF"
+//	  and "PRAGMA schema_version=N" have no effect.
+//	  https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive
+//
 //	_defer_foreign_keys=Boolean | _defer_fk=Boolean
 //	  Defer Foreign Keys until outermost transaction is committed.
 //
@@ -1340,6 +1355,7 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 	mutex := C.int(C.SQLITE_OPEN_FULLMUTEX)
 	txlock := "BEGIN"
 	cryptoKey := ""
+	defensive := -1
 
 	// PRAGMA's
 	autoVacuum := -1
@@ -1499,6 +1515,21 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 				caseSensitiveLike = 1
 			default:
 				return nil, fmt.Errorf("Invalid _case_sensitive_like: %v, expecting boolean value of '0 1 false true no yes off on'", val)
+			}
+		}
+
+		// Defensive mode (_defensive)
+		//
+		// https://www.sqlite.org/c3ref/c_dbconfig_defensive.html#sqlitedbconfigdefensive
+		//
+		if val := params.Get("_defensive"); val != "" {
+			switch strings.ToLower(val) {
+			case "0", "no", "false", "off":
+				defensive = 0
+			case "1", "yes", "true", "on":
+				defensive = 1
+			default:
+				return nil, fmt.Errorf("Invalid _defensive: %v, expecting boolean value of '0 1 false true no yes off on'", val)
 			}
 		}
 
@@ -1805,6 +1836,13 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 	if cryptoKey != "" {
 		if err := exec(fmt.Sprintf("PRAGMA key = '%s'", strings.Replace(cryptoKey, "'", "''", -1))); err != nil {
 			return fail(err)
+		}
+	}
+
+	// Defensive mode
+	if defensive > -1 {
+		if C._sqlite3_defensive(db, C.int(defensive)) != C.SQLITE_OK {
+			return fail(errors.New("sqlite3: _defensive needs SQLite 3.26.0 or later"))
 		}
 	}
 
