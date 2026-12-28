@@ -144,7 +144,7 @@ func TestDefensiveVirtualTables(t *testing.T) {
 			"INSERT INTO f(f) VALUES ('rebuild')",
 			"INSERT INTO f(f) VALUES ('integrity-check')",
 		}
-		check := "SELECT group_concat(rowid) FROM h WHERE h MATCH 'two'"
+		check := "SELECT group_concat(rowid) FROM (SELECT rowid FROM h WHERE h MATCH 'two' ORDER BY rowid)"
 		if module == "rtree" {
 			queries = []string{
 				"CREATE TABLE s (id, x1, x2)",
@@ -154,7 +154,7 @@ func TestDefensiveVirtualTables(t *testing.T) {
 				"UPDATE f SET x2 = 8 WHERE id = 3",
 				"DELETE FROM f WHERE id = 1",
 			}
-			check = "SELECT group_concat(id) FROM h WHERE x2 > 4"
+			check = "SELECT group_concat(id) FROM (SELECT id FROM h WHERE x2 > 4 ORDER BY id)"
 		}
 		queries = append(queries,
 			"BEGIN", "DELETE FROM f", "SAVEPOINT s", "DROP TABLE f", "ROLLBACK TO s", "ROLLBACK",
