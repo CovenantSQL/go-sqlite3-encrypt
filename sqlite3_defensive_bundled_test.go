@@ -115,6 +115,33 @@ func TestDefensiveStat(t *testing.T) {
 	}
 }
 
+// A contentless FTS5 table with unindexed columns has a _content table, which
+// must follow it when it is renamed or dropped.
+func TestDefensiveContentlessUnindexed(t *testing.T) {
+	if !compileOptionUsed("ENABLE_FTS5") {
+		t.Skip("no FTS5")
+	}
+	ctx := context.Background()
+	conn := openDefensive(t, "rtree", "1")[0]
+	create := "CREATE VIRTUAL TABLE g USING fts5(a, b UNINDEXED, content='', contentless_unindexed=1)"
+	for _, q := range []string{create, "DROP TABLE g", create, "INSERT INTO g(rowid, a, b) VALUES (1, 'one', 'two')", "ALTER TABLE g RENAME TO h"} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var got string
+	if err := conn.QueryRowContext(ctx, "SELECT b FROM h WHERE h MATCH 'one'").Scan(&got); err != nil || got != "two" {
+		t.Errorf("got %q, error %v, want two", got, err)
+	}
+	if _, err := conn.ExecContext(ctx, "DROP TABLE h"); err != nil {
+		t.Error(err)
+	}
+	var left int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE name GLOB '[gh]*'").Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d tables left, error %v", left, err)
+	}
+}
+
 // Copies of a database have the shadow tables too, and their tables work.
 func TestDefensiveCopies(t *testing.T) {
 	ctx := context.Background()
