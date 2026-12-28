@@ -269480,8 +269480,9 @@ static int fts5FlushSecureDelete(
   }
 
   /* go-sqlite3-encrypt: remove the entry from all segments, not only from the
-  ** newest that has it. If a rowid was deleted and inserted again, a merge can
-  ** drop the delete flag that hides the older entry from then on. */
+  ** newest that has it. fts5DoSecureDelete() keeps its delete flag, if any. If
+  ** a rowid was deleted and inserted again, a merge can drop the flag that
+  ** hides the older entry from then on. */
   for(iLvl=0; iLvl<pStruct->nLevel; iLvl++){
     Fts5StructureLevel *pLvl = &pStruct->aLevel[iLvl];
     for(iSeg=0; iSeg<pLvl->nSeg && p->rc==SQLITE_OK; iSeg++){
