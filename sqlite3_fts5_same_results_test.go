@@ -250,8 +250,9 @@ func TestFTS5SameIndexAfterFailure(t *testing.T) {
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 50)",
 			"INSERT INTO f(f, rank) VALUES ('deletemerge', 'x')",
 			"DELETE FROM f WHERE rowid = 1; INSERT INTO f(f, rank) VALUES ('merge', 1)"},
+		// RAISE(ABORT) would roll the statement back, and with it the setting in memory.
 		{"setting not stored", "",
-			"CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT RAISE(ABORT, 'refused'); END",
+			"CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT RAISE(FAIL, 'refused'); END",
 			"INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')",
 			"INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		// The statement leaves the rowid that it has picked in f_docsize.
