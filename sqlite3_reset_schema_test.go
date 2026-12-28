@@ -38,27 +38,26 @@ func resetSchema(conn *sql.Conn) error {
 	})
 }
 
+// resetSchemaColumns returns the columns of the full-text table f, which it has
+// read from the schema when conn first used it.
+func resetSchemaColumns(t *testing.T, conn *sql.Conn) []string {
+	t.Helper()
+	rows, err := conn.QueryContext(context.Background(), "SELECT * FROM f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cols
+}
+
 func TestResetSchema(t *testing.T) {
 	conn, exec := openResetSchemaConn(t, ":memory:")
-	columns := func() []string {
-		t.Helper()
-		rows, err := conn.QueryContext(context.Background(), "SELECT * FROM f")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		cols, err := rows.Columns()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cols
-	}
 	exec("CREATE TABLE c (a); CREATE VIRTUAL TABLE f USING fts4(content=c)")
 	exec("DROP TABLE c; CREATE TABLE c (a, b)")
-	if cols := columns(); !reflect.DeepEqual(cols, []string{"a"}) {
-		t.Fatalf("columns before the reset: %v, want [a]", cols)
-	}
-
 	// Open rows still need the schema.
 	rows, err := conn.QueryContext(context.Background(), "SELECT 1 UNION ALL SELECT 2")
 	if err != nil {
@@ -77,11 +76,14 @@ func TestResetSchema(t *testing.T) {
 		t.Fatalf("no second row after the refused reset: %v", rows.Err())
 	}
 	rows.Close()
+	if cols := resetSchemaColumns(t, conn); !reflect.DeepEqual(cols, []string{"a"}) {
+		t.Fatalf("columns after the refused reset: %v, want [a]", cols)
+	}
 
 	if err := resetSchema(conn); err != nil {
 		t.Fatal(err)
 	}
-	if cols := columns(); !reflect.DeepEqual(cols, []string{"a", "b"}) {
+	if cols := resetSchemaColumns(t, conn); !reflect.DeepEqual(cols, []string{"a", "b"}) {
 		t.Errorf("columns after the reset: %v, want [a b]", cols)
 	}
 }
@@ -186,15 +188,14 @@ func TestResetSchemaThenRollback(t *testing.T) {
 // If a table cannot write what it has buffered, the schema stays.
 func TestResetSchemaFails(t *testing.T) {
 	conn, exec := openResetSchemaConn(t, ":memory:")
-	exec("CREATE VIRTUAL TABLE f USING fts4(a)")
-	exec("BEGIN; DROP TABLE f_segments; INSERT INTO f VALUES ('word')")
+	exec("CREATE TABLE c (a); CREATE VIRTUAL TABLE f USING fts4(content=c)")
+	exec("DROP TABLE c; CREATE TABLE c (a, b)")
+	exec("BEGIN; DROP TABLE f_segments; INSERT INTO f(docid, a) VALUES (1, 'word')")
 	if err := resetSchema(conn); err == nil {
 		t.Error("no error from a table that cannot write")
 	}
-	exec("ROLLBACK")
-	exec("INSERT INTO f VALUES ('word')")
-	if err := resetSchema(conn); err != nil {
-		t.Error(err)
+	if cols := resetSchemaColumns(t, conn); !reflect.DeepEqual(cols, []string{"a"}) {
+		t.Errorf("columns after the failed reset: %v, want [a]", cols)
 	}
 }
 
