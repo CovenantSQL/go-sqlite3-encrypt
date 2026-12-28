@@ -146,6 +146,19 @@ func TestDefensiveContentlessUnindexed(t *testing.T) {
 	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE name GLOB '[gh]*'").Scan(&left); err != nil || left != 0 {
 		t.Errorf("%d tables left, error %v", left, err)
 	}
+
+	// Without the mode, somebody else can have a table with that name.
+	conn = openDefensive(t, "rtree", "0")[0]
+	for _, q := range []string{
+		"CREATE TABLE g_content (x)",
+		"CREATE VIRTUAL TABLE g USING fts5(a, content='', contentless_unindexed=1)",
+		"DROP TABLE g",
+		"SELECT * FROM g_content",
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Errorf("not defensive: %s: %v", q, err)
+		}
+	}
 }
 
 // Copies of a database have the shadow tables too, and their tables work.
