@@ -201745,7 +201745,9 @@ static int fts3CheckNoStat(Fts3Table *p, const char *zName){
   char *zTbl = sqlite3_mprintf("%s_stat", zName);
   if( zTbl==0 ){
     rc = SQLITE_NOMEM;
-  }else if( sqlite3FindTable(p->db, zTbl, p->zDb) ){
+  }else if( sqlite3_stricmp(zTbl, p->zName)!=0   /* not the renamed table */
+         && sqlite3FindTable(p->db, zTbl, p->zDb)
+  ){
     rc = SQLITE_ERROR;
   }
   sqlite3_free(zTbl);

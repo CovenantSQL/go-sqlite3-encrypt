@@ -59,3 +59,24 @@ func TestFTS4ExistingStat(t *testing.T) {
 		}
 	}
 }
+
+// The table that is renamed is not in the way of its new name.
+func TestFTS3RenameFromStat(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{
+		"CREATE VIRTUAL TABLE g_stat USING fts3(a)",
+		"ALTER TABLE g_stat RENAME TO g",
+		"INSERT INTO g VALUES ('one')",
+		"INSERT INTO g(g) VALUES ('merge=4,2')",
+		"SELECT * FROM g_stat",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
