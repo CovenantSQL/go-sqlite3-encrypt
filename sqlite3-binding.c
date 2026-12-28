@@ -252696,6 +252696,32 @@ static int fts5CountCb(
 }
 
 /*
+** go-sqlite3-encrypt: the natural logarithm for bm25(). The last bits of log()
+** depend on the C library and the CPU. This uses only operations that IEEE 754
+** rounds in one way. The volatile variables keep compilers from fusing a
+** multiplication and an addition, which rounds once instead of twice.
+*/
+static double fts5Log(double x){
+  volatile double a, b;
+  double s, r = 0.0;
+  int e, i;
+  if( x<=0.0 ) return 0.0;        /* The index counts more hits than rows */
+  x = frexp(x, &e);
+  if( x<0.7071 ){
+    x *= 2.0;
+    e--;
+  }
+  s = (x-1.0) / (x+1.0);
+  for(i=21; i>0; i-=2){
+    a = r * s * s;
+    r = a + 1.0/i;
+  }
+  a = 2.0 * s * r;
+  b = e * 0.6931471805599453;
+  return a + b;
+}
+
+/*
 ** Set *ppData to point to the Fts5Bm25Data object for the current query.
 ** If the object has not already been allocated, allocate and populate it
 ** now.
@@ -252753,7 +252779,7 @@ static int fts5Bm25GetData(
         ** negative. Which is undesirable. So the minimum allowable IDF is
         ** (1e-6) - roughly the same as a term that appears in just over
         ** half of set of 5,000,000 documents.  */
-        double idf = log( (nRow - nHit + 0.5) / (nHit + 0.5) );
+        double idf = fts5Log( (nRow - nHit + 0.5) / (nHit + 0.5) );
         if( idf<=0.0 ) idf = 1e-6;
         p->aIDF[i] = idf;
       }
@@ -252817,11 +252843,11 @@ static void fts5Bm25Function(
   /* Determine and return the BM25 score for the current row. Or, if an
   ** error has occurred, throw an exception. */
   if( rc==SQLITE_OK ){
+    volatile double x;            /* go-sqlite3-encrypt: see fts5Log() */
     for(i=0; i<pData->nPhrase; i++){
-      score += pData->aIDF[i] * (
-          ( aFreq[i] * (k1 + 1.0) ) /
-          ( aFreq[i] + k1 * (1 - b + b * D / pData->avgdl) )
-      );
+      x = k1 * (1 - b + b * D / pData->avgdl);
+      x = pData->aIDF[i] * ( ( aFreq[i] * (k1 + 1.0) ) / ( aFreq[i] + x ) );
+      score += x;
     }
     sqlite3_result_double(pCtx, -1.0 * score);
   }else{
@@ -254314,7 +254340,8 @@ static int sqlite3Fts5ConfigSetValue(
     }
     if( nVal<0 ) nVal = FTS5_DEFAULT_DELETE_AUTOMERGE;
     if( nVal>100 ) nVal = 0;
-    pConfig->nDeleteMerge = nVal;
+    /* go-sqlite3-encrypt: not if the value is refused */
+    if( *pbBadkey==0 ) pConfig->nDeleteMerge = nVal;
   }
 
   else if( 0==sqlite3_stricmp(zKey, "rank") ){
@@ -254379,6 +254406,13 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
   pConfig->nCrisisMerge = FTS5_DEFAULT_CRISISMERGE;
   pConfig->nHashSize = FTS5_DEFAULT_HASHSIZE;
   pConfig->nDeleteMerge = FTS5_DEFAULT_DELETE_AUTOMERGE;
+  /* go-sqlite3-encrypt: these too, they can be from a transaction that was
+  ** rolled back */
+  pConfig->bSecureDelete = 0;
+  sqlite3_free(pConfig->zRank);
+  sqlite3_free(pConfig->zRankArgs);
+  pConfig->zRank = 0;
+  pConfig->zRankArgs = 0;
 
   zSql = sqlite3Fts5Mprintf(&rc, zSelect, pConfig->zDb, pConfig->zName);
   if( zSql ){
@@ -254388,17 +254422,18 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
 
   assert( rc==SQLITE_OK || p==0 );
   if( rc==SQLITE_OK ){
-    while( SQLITE_ROW==sqlite3_step(p) ){
+    while( rc==SQLITE_OK && SQLITE_ROW==sqlite3_step(p) ){
       const char *zK = (const char*)sqlite3_column_text(p, 0);
       sqlite3_value *pVal = sqlite3_column_value(p, 1);
       if( 0==sqlite3_stricmp(zK, "version") ){
         iVersion = sqlite3_value_int(pVal);
       }else{
         int bDummy = 0;
-        sqlite3Fts5ConfigSetValue(pConfig, zK, pVal, &bDummy);
+        rc = sqlite3Fts5ConfigSetValue(pConfig, zK, pVal, &bDummy);
       }
     }
-    rc = sqlite3_finalize(p);
+    if( rc==SQLITE_OK ) rc = sqlite3_reset(p);
+    sqlite3_finalize(p);
   }
 
   if( rc==SQLITE_OK
@@ -254406,8 +254441,9 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
    && iVersion!=FTS5_CURRENT_VERSION_SECUREDELETE
   ){
     rc = SQLITE_ERROR;
+    /* go-sqlite3-encrypt: do not suggest 'rebuild', it is refused too */
     sqlite3Fts5ConfigErrmsg(pConfig, "invalid fts5 file format "
-        "(found %d, expected %d or %d) - run 'rebuild'",
+        "(found %d, expected %d or %d)",
         iVersion, FTS5_CURRENT_VERSION, FTS5_CURRENT_VERSION_SECUREDELETE
     );
   }else{
@@ -254416,6 +254452,8 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
 
   if( rc==SQLITE_OK ){
     pConfig->iCookie = iCookie;
+  }else{
+    pConfig->pgsz = 0;            /* go-sqlite3-encrypt: load again */
   }
   return rc;
 }
@@ -264171,6 +264209,8 @@ static void fts5IndexFlush(Fts5Index *p){
     }else if( p->nPendingData || p->nContentlessDelete ){
       p->flushRc = p->rc;
     }
+  }else{
+    p->nPendingRow = 0;           /* go-sqlite3-encrypt: rows without tokens */
   }
 }
 
@@ -267906,6 +267946,7 @@ static int sqlite3Fts5IndexReset(Fts5Index *p){
   assert( p->pStruct==0 || p->iStructVersion!=0 );
   if( fts5IndexDataVersion(p)!=p->iStructVersion ){
     fts5StructureInvalidate(p);
+    p->pConfig->pgsz = 0;     /* go-sqlite3-encrypt: load the settings again */
   }
   return fts5IndexReturn(p);
 }
@@ -267990,7 +268031,6 @@ struct Fts5TransactionState {
 struct Fts5Global {
   fts5_api api;                   /* User visible part of object (see fts5.h) */
   sqlite3 *db;                    /* Associated database connection */
-  i64 iNextId;                    /* Used to allocate unique cursor ids */
   Fts5Auxiliary *pAux;            /* First in list of all aux. functions */
   Fts5TokenizerModule *pTok;      /* First in list of all tokenizer modules */
   Fts5TokenizerModule *pDfltTok;  /* Default tokenizer module */
@@ -268710,7 +268750,9 @@ static int fts5OpenMethod(sqlite3_vtab *pVTab, sqlite3_vtab_cursor **ppCsr){
       pCsr->aColumnSize = (int*)&pCsr[1];
       pCsr->pNext = pGlobal->pCsr;
       pGlobal->pCsr = pCsr;
-      pCsr->iCsrId = ++pGlobal->iNextId;
+      /* go-sqlite3-encrypt: not a counter of the connection, queries can read
+      ** the id. The list begins with the newest cursor, so the id is unique. */
+      pCsr->iCsrId = pCsr->pNext ? pCsr->pNext->iCsrId+1 : 1;
     }else{
       rc = SQLITE_NOMEM;
     }
@@ -269079,10 +269121,8 @@ static int fts5SpecialMatch(
   assert( pTab->p.base.zErrMsg==0 );
   pCsr->ePlan = FTS5_PLAN_SPECIAL;
 
-  if( n==5 && 0==sqlite3_strnicmp("reads", z, n) ){
-    pCsr->iSpecial = sqlite3Fts5IndexReads(pTab->p.pIndex);
-  }
-  else if( n==2 && 0==sqlite3_strnicmp("id", z, n) ){
+  /* go-sqlite3-encrypt: no "reads", it is a counter of the connection */
+  if( n==2 && 0==sqlite3_strnicmp("id", z, n) ){
     pCsr->iSpecial = pCsr->iCsrId;
   }
   else{
@@ -269189,8 +269229,13 @@ static int fts5CursorParseRank(
     }
   }else{
     if( pConfig->zRank ){
-      pCsr->zRank = (char*)pConfig->zRank;
-      pCsr->zRankArgs = (char*)pConfig->zRankArgs;
+      /* go-sqlite3-encrypt: copies, another statement can free the setting
+      ** while this query is open */
+      pCsr->zRank = sqlite3Fts5Mprintf(&rc, "%s", pConfig->zRank);
+      if( pConfig->zRankArgs ){
+        pCsr->zRankArgs = sqlite3Fts5Mprintf(&rc, "%s", pConfig->zRankArgs);
+      }
+      CsrFlagSet(pCsr, FTS5CSR_FREE_ZRANK);
     }else{
       pCsr->zRank = (char*)FTS5_DEFAULT_RANK;
       pCsr->zRankArgs = 0;
@@ -271718,9 +271763,8 @@ static int fts5Init(sqlite3 *db){
     pGlobal->api.xCreateTokenizer_v2 = fts5CreateTokenizer_v2;
     pGlobal->api.xFindTokenizer_v2 = fts5FindTokenizer_v2;
 
-    /* Initialize pGlobal->aLocaleHdr[] to a 128-bit pseudo-random vector.
-    ** The constants below were generated randomly.  */
-    sqlite3_randomness(sizeof(pGlobal->aLocaleHdr), pGlobal->aLocaleHdr);
+    /* go-sqlite3-encrypt: the same pGlobal->aLocaleHdr[] on every connection,
+    ** a query can read it. The constants below were generated randomly.  */
     pGlobal->aLocaleHdr[0] ^= 0xF924976D;
     pGlobal->aLocaleHdr[1] ^= 0x16596E13;
     pGlobal->aLocaleHdr[2] ^= 0x7C80BEAA;
@@ -272651,6 +272695,15 @@ static int sqlite3Fts5StorageDeleteAll(Fts5Storage *p){
   Fts5Config *pConfig = p->pConfig;
   int rc;
 
+  /* go-sqlite3-encrypt: load the cookie, sqlite3Fts5IndexReinit() stores it.
+  ** Go on without it if the index is corrupt, it gets replaced. */
+  rc = sqlite3Fts5IndexLoadConfig(p->pIndex);
+  if( rc==FTS5_CORRUPT ){
+    sqlite3_free(*pConfig->pzErrmsg);
+    *pConfig->pzErrmsg = 0;
+  }else if( rc!=SQLITE_OK ){
+    return rc;
+  }
   p->bTotalsValid = 0;
 
   /* Delete the contents of the %_data and %_docsize tables. */
@@ -272680,6 +272733,8 @@ static int sqlite3Fts5StorageDeleteAll(Fts5Storage *p){
   if( rc==SQLITE_OK ){
     rc = sqlite3Fts5StorageConfigValue(p, "version", 0, FTS5_CURRENT_VERSION);
   }
+  /* go-sqlite3-encrypt: 'rebuild' can fail after this, without a rollback */
+  if( rc==SQLITE_OK ) pConfig->iVersion = FTS5_CURRENT_VERSION;
   return rc;
 }
 
@@ -272787,8 +272842,7 @@ static int fts5StorageNewRowid(Fts5Storage *p, i64 *piRowid){
     sqlite3_stmt *pReplace = 0;
     rc = fts5StorageGetStmt(p, FTS5_STMT_REPLACE_DOCSIZE, &pReplace, 0);
     if( rc==SQLITE_OK ){
-      sqlite3_bind_null(pReplace, 1);
-      sqlite3_bind_null(pReplace, 2);
+      sqlite3_clear_bindings(pReplace);   /* go-sqlite3-encrypt: the origin too */
       sqlite3_step(pReplace);
       rc = sqlite3_reset(pReplace);
     }
@@ -273344,8 +273398,14 @@ static int sqlite3Fts5StorageConfigValue(
 ){
   sqlite3_stmt *pReplace = 0;
   int rc = fts5StorageGetStmt(p, FTS5_STMT_REPLACE_CONFIG, &pReplace, 0);
+  /* go-sqlite3-encrypt: in lower case, 'rank' and 'RANK' are one setting */
+  char *zKey = sqlite3Fts5Mprintf(&rc, "%s", z);
   if( rc==SQLITE_OK ){
-    sqlite3_bind_text(pReplace, 1, z, -1, SQLITE_STATIC);
+    int i;
+    for(i=0; zKey[i]; i++){
+      if( zKey[i]>='A' && zKey[i]<='Z' ) zKey[i] += 'a' - 'A';
+    }
+    sqlite3_bind_text(pReplace, 1, zKey, -1, SQLITE_STATIC);
     if( pVal ){
       sqlite3_bind_value(pReplace, 2, pVal);
     }else{
@@ -273355,6 +273415,7 @@ static int sqlite3Fts5StorageConfigValue(
     rc = sqlite3_reset(pReplace);
     sqlite3_bind_null(pReplace, 1);
   }
+  sqlite3_free(zKey);
   if( rc==SQLITE_OK && pVal ){
     int iNew = p->pConfig->iCookie + 1;
     rc = sqlite3Fts5IndexSetCookie(p->pIndex, iNew);
