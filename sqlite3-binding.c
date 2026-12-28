@@ -102465,7 +102465,7 @@ case OP_NewRowid: {           /* out2 */
         assert( sqlite3BtreeCursorIsValid(pC->uc.pCursor) );
         v = sqlite3BtreeIntegerKey(pC->uc.pCursor);
         if( v>=MAX_ROWID ){
-          pC->useRandomRowid = 1;
+          rc = SQLITE_FULL; goto abort_due_to_error;   /* go-sqlite3-encrypt: no random rowid */
         }else{
           v++;   /* IMP: R-29538-34987 */
         }
@@ -157937,7 +157937,7 @@ SQLITE_PRIVATE int sqlite3ColumnsFromExprList(
       zName = sqlite3MPrintf(db, "%.*z:%u", nName, zName, ++cnt);
       sqlite3ProgressCheck(pParse);
       if( cnt>3 ){
-        sqlite3_randomness(sizeof(cnt), &cnt);
+        cnt += i;   /* go-sqlite3-encrypt: not a random number */
       }
     }
     pCol->zCnName = zName;
