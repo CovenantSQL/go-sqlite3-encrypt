@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -196,5 +197,170 @@ func TestFTS5LocaleSameOnEveryConnection(t *testing.T) {
 	}
 	if text != "one" || locale != "en_US" {
 		t.Errorf("got %q with locale %q", text, locale)
+	}
+}
+
+// What a table stores must depend on the committed writes only. Between them,
+// one of two connections runs a transaction that is rolled back, or closes.
+func TestFTS5SameIndex(t *testing.T) {
+	for _, test := range []struct {
+		name, options, before, rolledBack, after string
+	}{
+		{"rank", "", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
+		{"secure-delete", "", "", "INSERT INTO f(f, rank) VALUES ('secure-delete', 1)", "DELETE FROM f WHERE rowid = 2"},
+		{"name in capitals", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'), ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
+		{"both names stored", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'); INSERT INTO f_config VALUES ('RANK', 'bm25(2.0)'); INSERT INTO f(f, rank) VALUES ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
+	} {
+		var stored [2]string
+		for i := range stored {
+			name := filepath.Join(t.TempDir(), "test.db")
+			conn := openFTS5(t, name)
+			execFTS5(t, conn,
+				"CREATE VIRTUAL TABLE f USING fts5(a"+test.options+")",
+				"CREATE TABLE r (a)",
+				"INSERT INTO f VALUES ('one'), ('one two'), ('two three')",
+				test.before)
+			if i == 1 {
+				if test.rolledBack != "" {
+					execFTS5(t, conn, "BEGIN", test.rolledBack, "ROLLBACK")
+				} else {
+					conn.Close()
+					conn = openFTS5(t, name)
+				}
+			}
+			execFTS5(t, conn, test.after)
+			stored[i] = storedFTS5(t, conn)
+		}
+		if stored[0] != stored[1] {
+			t.Errorf("%s: stored\n%s\nand\n%s", test.name, stored[0], stored[1])
+		}
+	}
+}
+
+// A transaction can go on and be committed after a statement in it has failed.
+func TestFTS5SameIndexAfterFailure(t *testing.T) {
+	for _, test := range []struct {
+		name, options, before, failed, after string
+	}{
+		{"deletemerge", ", content='', contentless_delete=1",
+			"INSERT INTO f(f, rank) VALUES ('deletemerge', 50)",
+			"INSERT INTO f(f, rank) VALUES ('deletemerge', 'x')",
+			"DELETE FROM f WHERE rowid = 1; INSERT INTO f(f, rank) VALUES ('merge', 1)"},
+	} {
+		// The connection stays open, is new when the statement fails, or is new after it.
+		var stored [3]string
+		for i := range stored {
+			name := filepath.Join(t.TempDir(), "test.db")
+			conn := openFTS5(t, name)
+			execFTS5(t, conn,
+				"CREATE VIRTUAL TABLE f USING fts5(a"+test.options+")",
+				"CREATE TABLE r (a)",
+				"INSERT INTO f VALUES ('one'), ('one two'), ('two three')",
+				test.before)
+			if i == 1 {
+				conn = openFTS5(t, name)
+			}
+			execFTS5(t, conn, "BEGIN")
+			if _, err := conn.ExecContext(context.Background(), test.failed); err == nil {
+				t.Errorf("%s: %s: no error", test.name, test.failed)
+			}
+			execFTS5(t, conn, "COMMIT")
+			if i == 2 {
+				conn = openFTS5(t, name)
+			}
+			execFTS5(t, conn, test.after)
+			stored[i] = storedFTS5(t, conn)
+		}
+		if stored[1] != stored[0] || stored[2] != stored[0] {
+			t.Errorf("%s: stored\n%s", test.name, strings.Join(stored[:], "\n"))
+		}
+	}
+}
+
+func storedFTS5(t *testing.T, conn *sql.Conn) (stored string) {
+	t.Helper()
+	if err := conn.QueryRowContext(context.Background(), `SELECT group_concat(v, '|') FROM (
+		SELECT a AS v FROM r
+		UNION ALL SELECT k || ' ' || v FROM f_config
+		UNION ALL SELECT id || ' ' || hex(block) FROM f_data
+		UNION ALL SELECT segid || ' ' || hex(term) || ' ' || pgno FROM f_idx)`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func TestFTS5OpenQueryKeepsRank(t *testing.T) {
+	ctx := context.Background()
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)",
+		"INSERT INTO f VALUES ('one'), ('one')",
+		"INSERT INTO f(f, rank) VALUES ('rank', 'bm25(2.0)')")
+	var want float64
+	if err := conn.QueryRowContext(ctx, "SELECT rank FROM f WHERE f MATCH 'one'").Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	// The first row does not need the rank function, the second one does.
+	rows, err := conn.QueryContext(ctx, "SELECT CASE rowid WHEN 1 THEN 0 ELSE rank END FROM f WHERE f MATCH 'one'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	execFTS5(t, conn, "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(3.0)')")
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	var got float64
+	if err := rows.Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// failFTS5Load makes the n-th query of the settings of f fail.
+func failFTS5Load(t *testing.T, conn *sql.Conn, n int) {
+	t.Helper()
+	if err := conn.Raw(func(c any) error {
+		c.(*SQLiteConn).RegisterAuthorizer(func(op int, table, column, db string) int {
+			if op == SQLITE_READ && table == "f_config" && column == "k" {
+				if n--; n == 0 {
+					return SQLITE_DENY
+				}
+			}
+			return SQLITE_OK
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFTS5SettingsAfterError(t *testing.T) {
+	ctx := context.Background()
+	conn := openFTS5(t, ":memory:")
+	execFTS5(t, conn,
+		"CREATE VIRTUAL TABLE f USING fts5(a)",
+		"INSERT INTO f VALUES ('one')",
+		"INSERT INTO f(f, rank) VALUES ('rank', 'bm25(2.0)')")
+	const query = "SELECT rank FROM f WHERE f MATCH 'one'"
+	var want, got float64
+	if err := conn.QueryRowContext(ctx, query).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	execFTS5(t, conn, "BEGIN", "INSERT INTO f VALUES ('one')", "ROLLBACK")
+	failFTS5Load(t, conn, 1)
+	if err := conn.QueryRowContext(ctx, query).Scan(&got); err == nil {
+		t.Fatal("the settings were not loaded")
+	}
+	if err := conn.QueryRowContext(ctx, query).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

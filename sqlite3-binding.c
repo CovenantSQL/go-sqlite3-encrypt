@@ -254340,7 +254340,8 @@ static int sqlite3Fts5ConfigSetValue(
     }
     if( nVal<0 ) nVal = FTS5_DEFAULT_DELETE_AUTOMERGE;
     if( nVal>100 ) nVal = 0;
-    pConfig->nDeleteMerge = nVal;
+    /* go-sqlite3-encrypt: not if the value is refused */
+    if( *pbBadkey==0 ) pConfig->nDeleteMerge = nVal;
   }
 
   else if( 0==sqlite3_stricmp(zKey, "rank") ){
@@ -254405,6 +254406,13 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
   pConfig->nCrisisMerge = FTS5_DEFAULT_CRISISMERGE;
   pConfig->nHashSize = FTS5_DEFAULT_HASHSIZE;
   pConfig->nDeleteMerge = FTS5_DEFAULT_DELETE_AUTOMERGE;
+  /* go-sqlite3-encrypt: these too, they can be from a transaction that was
+  ** rolled back */
+  pConfig->bSecureDelete = 0;
+  sqlite3_free(pConfig->zRank);
+  sqlite3_free(pConfig->zRankArgs);
+  pConfig->zRank = 0;
+  pConfig->zRankArgs = 0;
 
   zSql = sqlite3Fts5Mprintf(&rc, zSelect, pConfig->zDb, pConfig->zName);
   if( zSql ){
@@ -254414,18 +254422,20 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
 
   assert( rc==SQLITE_OK || p==0 );
   if( rc==SQLITE_OK ){
-    while( SQLITE_ROW==sqlite3_step(p) ){
+    while( rc==SQLITE_OK && SQLITE_ROW==sqlite3_step(p) ){
       const char *zK = (const char*)sqlite3_column_text(p, 0);
       sqlite3_value *pVal = sqlite3_column_value(p, 1);
       if( 0==sqlite3_stricmp(zK, "version") ){
         iVersion = sqlite3_value_int(pVal);
       }else{
         int bDummy = 0;
-        sqlite3Fts5ConfigSetValue(pConfig, zK, pVal, &bDummy);
+        rc = sqlite3Fts5ConfigSetValue(pConfig, zK, pVal, &bDummy);
       }
     }
-    rc = sqlite3_finalize(p);
+    if( rc==SQLITE_OK ) rc = sqlite3_reset(p);
+    sqlite3_finalize(p);
   }
+  if( rc!=SQLITE_OK ) pConfig->pgsz = 0;  /* go-sqlite3-encrypt: load again */
 
   if( rc==SQLITE_OK
    && iVersion!=FTS5_CURRENT_VERSION
@@ -269214,8 +269224,13 @@ static int fts5CursorParseRank(
     }
   }else{
     if( pConfig->zRank ){
-      pCsr->zRank = (char*)pConfig->zRank;
-      pCsr->zRankArgs = (char*)pConfig->zRankArgs;
+      /* go-sqlite3-encrypt: copies, another statement can free the setting
+      ** while this query is open */
+      pCsr->zRank = sqlite3Fts5Mprintf(&rc, "%s", pConfig->zRank);
+      if( pConfig->zRankArgs ){
+        pCsr->zRankArgs = sqlite3Fts5Mprintf(&rc, "%s", pConfig->zRankArgs);
+      }
+      CsrFlagSet(pCsr, FTS5CSR_FREE_ZRANK);
     }else{
       pCsr->zRank = (char*)FTS5_DEFAULT_RANK;
       pCsr->zRankArgs = 0;
@@ -271952,7 +271967,8 @@ static int fts5StorageGetStmt(
 
       "SELECT sz%s FROM %Q.'%q_docsize' WHERE id=?",    /* LOOKUP_DOCSIZE  */
 
-      "REPLACE INTO %Q.'%q_config' VALUES(?,?)",        /* REPLACE_CONFIG */
+      /* go-sqlite3-encrypt: lower(), 'rank' and 'RANK' are one setting */
+      "REPLACE INTO %Q.'%q_config' VALUES(lower(?),?)", /* REPLACE_CONFIG */
       "SELECT %s FROM %s AS T",                         /* SCAN */
     };
     Fts5Config *pC = p->pConfig;
