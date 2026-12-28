@@ -484,3 +484,21 @@ func TestFTS5RebuildAfterError(t *testing.T) {
 		t.Errorf("stored\n%s\nwant\n%s", got, want)
 	}
 }
+
+func TestFTS5RebuildCorruptIndex(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "test.db")
+	execFTS5(t, openFTS5(t, name),
+		"CREATE VIRTUAL TABLE f USING fts5(a)",
+		"INSERT INTO f VALUES ('one')",
+		"DELETE FROM f_data")
+	conn := openFTS5(t, name)
+	const query = "SELECT count(*) FROM f WHERE f MATCH 'one'"
+	var n int
+	if err := conn.QueryRowContext(context.Background(), query).Scan(&n); err == nil {
+		t.Errorf("got %d rows from a corrupt index", n)
+	}
+	execFTS5(t, conn, "INSERT INTO f(f) VALUES ('rebuild')")
+	if err := conn.QueryRowContext(context.Background(), query).Scan(&n); err != nil || n != 1 {
+		t.Errorf("got %d rows, error %v", n, err)
+	}
+}
