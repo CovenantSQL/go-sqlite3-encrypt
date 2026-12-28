@@ -201733,6 +201733,23 @@ SQLITE_PRIVATE void sqlite3Fts3CreateStatTable(int *pRc, Fts3Table *p){
 }
 
 /*
+** go-sqlite3-encrypt: a %_stat table or view that exists before the FTS table
+** is an error, as it is for the other backing store tables. Otherwise the FTS
+** table would use it, with the triggers and indexes it has.
+*/
+static int fts3CheckNoStat(Fts3Table *p, const char *zName){
+  int rc = SQLITE_OK;
+  char *zTbl = sqlite3_mprintf("%s_stat", zName);
+  if( zTbl==0 ){
+    rc = SQLITE_NOMEM;
+  }else if( sqlite3FindTable(p->db, zTbl, p->zDb) ){
+    rc = SQLITE_ERROR;
+  }
+  sqlite3_free(zTbl);
+  return rc;
+}
+
+/*
 ** Create the backing store tables (%_content, %_segments and %_segdir)
 ** required by the FTS3 table passed as the only argument. This is done
 ** as part of the vtab xCreate() method.
@@ -201742,7 +201759,7 @@ SQLITE_PRIVATE void sqlite3Fts3CreateStatTable(int *pRc, Fts3Table *p){
 ** %_stat tables required by FTS4.
 */
 static int fts3CreateTables(Fts3Table *p){
-  int rc = SQLITE_OK;             /* Return code */
+  int rc = fts3CheckNoStat(p, p->zName); /* Return code */
   int i;                          /* Iterator variable */
   sqlite3 *db = p->db;            /* The database connection */
 
@@ -204918,6 +204935,7 @@ static int fts3RenameMethod(
   /* At this point it must be known if the %_stat table exists or not.
   ** So bHasStat may not be 2.  */
   rc = fts3SetHasStat(p);
+  if( rc==SQLITE_OK ) rc = fts3CheckNoStat(p, zName);
 
   /* As it happens, the pending terms table is always empty here. This is
   ** because an "ALTER TABLE RENAME TABLE" statement inside a transaction

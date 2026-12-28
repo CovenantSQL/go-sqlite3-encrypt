@@ -73,6 +73,38 @@ func TestDefensiveShadowTables(t *testing.T) {
 	}
 }
 
+// A trigger from before the virtual table cannot write to its shadow tables,
+// and nothing else can take the name of a shadow table that does not exist yet.
+func TestDefensiveTrigger(t *testing.T) {
+	ctx := context.Background()
+	for _, module := range defensiveModules() {
+		table := map[string]string{"fts3": "g_segdir", "fts4": "g_stat", "fts5": "g_config", "rtree": "g_node"}[module]
+		columns := map[string]string{"rtree": "id, x1, x2"}[module]
+		if columns == "" {
+			columns = "a"
+		}
+		conn := openDefensive(t, module, "1")[0]
+		for _, q := range []string{
+			"CREATE TABLE s (a)",
+			"CREATE TRIGGER t AFTER INSERT ON s BEGIN DELETE FROM " + table + "; END",
+			"CREATE VIRTUAL TABLE g USING " + module + "(" + columns + ")",
+		} {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				t.Fatalf("%s: %s: %v", module, q, err)
+			}
+		}
+		if _, err := conn.ExecContext(ctx, "INSERT INTO s VALUES (1)"); err == nil {
+			t.Errorf("%s: a trigger wrote to %s", module, table)
+		}
+	}
+	conn := openDefensive(t, "fts3", "1")[0]
+	for _, q := range []string{"CREATE TABLE f_stat (id INTEGER PRIMARY KEY, value BLOB)", "CREATE VIEW f_stat AS SELECT 1"} {
+		if _, err := conn.ExecContext(ctx, q); err == nil {
+			t.Errorf("%s: no error", q)
+		}
+	}
+}
+
 func TestDefensivePragmas(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range []struct{ name, value string }{
