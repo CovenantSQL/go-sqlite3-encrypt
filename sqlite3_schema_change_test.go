@@ -1,0 +1,197 @@
+//go:build cgo
+
+package sqlite3
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+// The columns of a query and their types must be those of its rows, also if
+// another connection has changed the schema since this one has read it.
+func TestColumnsAfterSchemaChange(t *testing.T) {
+	const query = "SELECT * FROM t"
+	for _, prepared := range []bool{false, true} {
+		name := "file:" + filepath.Join(t.TempDir(), "test.db")
+		open := func() *sql.DB {
+			t.Helper()
+			db, err := sql.Open("sqlite3", name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			db.SetMaxOpenConns(1)
+			return db
+		}
+		db, other := open(), open()
+		if _, err := other.Exec("CREATE TABLE t (a); INSERT INTO t VALUES (1)"); err != nil {
+			t.Fatal(err)
+		}
+		run := func() (*sql.Rows, error) { return db.Query(query) }
+		if prepared {
+			stmt, err := db.Prepare(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stmt.Close()
+			run = func() (*sql.Rows, error) { return stmt.Query() }
+		}
+
+		for _, step := range []struct {
+			change string
+			cols   []string
+			types  []string
+			row    []any
+		}{
+			{"SELECT 'no change'", []string{"a"}, []string{""}, []any{int64(1)}},
+			{"ALTER TABLE t ADD COLUMN b INT DEFAULT 2", []string{"a", "b"}, []string{"", "INT"}, []any{int64(1), int64(2)}},
+			{"ALTER TABLE t RENAME COLUMN b TO c", []string{"a", "c"}, []string{"", "INT"}, []any{int64(1), int64(2)}},
+			{"ALTER TABLE t DROP COLUMN a", []string{"c"}, []string{"INT"}, []any{int64(2)}},
+			{"DROP TABLE t; CREATE TABLE t (d DATETIME); INSERT INTO t VALUES (3)",
+				[]string{"d"}, []string{"DATETIME"}, []any{time.Unix(3, 0).UTC()}},
+		} {
+			if _, err := other.Exec(step.change); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cols, err := rows.Columns()
+			if err != nil {
+				t.Fatal(err)
+			}
+			columnTypes, err := rows.ColumnTypes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var types []string
+			for _, c := range columnTypes {
+				types = append(types, c.DatabaseTypeName())
+			}
+			if !rows.Next() {
+				t.Fatalf("%s: no row: %v", step.change, rows.Err())
+			}
+			row := make([]any, len(cols))
+			dest := make([]any, len(cols))
+			for i := range row {
+				dest[i] = &row[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				t.Fatal(err)
+			}
+			rows.Close()
+			if !reflect.DeepEqual(cols, step.cols) || !reflect.DeepEqual(types, step.types) || !reflect.DeepEqual(row, step.row) {
+				t.Errorf("prepared %t, %s: columns %v %q, row %v, want %v %q, %v",
+					prepared, step.change, cols, types, row, step.cols, step.types, step.row)
+			}
+		}
+	}
+}
+
+// Query must not run a statement: only Columns and Next do.
+func TestColumnsTakesFirstStep(t *testing.T) {
+	conn := openContextTestConn(t)
+	if _, err := conn.Exec("CREATE TABLE t (a INTEGER PRIMARY KEY)", nil); err != nil {
+		t.Fatal(err)
+	}
+	const insert = "INSERT INTO t VALUES (1) RETURNING a"
+	dest := make([]driver.Value, 1)
+	for _, step := range []struct {
+		name, query string
+		columns     bool
+		err         string
+		count       int64
+	}{
+		{"closed before the first step", insert, false, "", 0},
+		{"not the last statement", insert + "; SELECT 1", true, "", 0},
+		{"after Columns", insert, true, "", 1},
+		{"after an error in Columns", insert, true, "UNIQUE constraint failed: t.a", 1},
+	} {
+		rows, err := conn.Query(step.query, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if step.columns {
+			if cols := rows.Columns(); len(cols) != 1 {
+				t.Errorf("%s: columns %v", step.name, cols)
+			}
+			err = rows.Next(dest)
+			if step.err == "" && (err != nil || dest[0] != int64(1)) || step.err != "" && (err == nil || err.Error() != step.err) {
+				t.Errorf("%s: Next returned %v, %v", step.name, dest, err)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			t.Errorf("%s: %v", step.name, err)
+		}
+		if count := countRows(t, conn); count != step.count {
+			t.Errorf("%s: %d rows, want %d", step.name, count, step.count)
+		}
+	}
+}
+
+func TestColumnsContextCancelDuringStep(t *testing.T) {
+	conn := openContextTestConn(t)
+	started, stopQuery := registerContextTestQuery(t, conn)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rows, err := conn.QueryContext(ctx, contextTestControlledQuery, contextTestQueryArgs(contextTestMaxRows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		rows.Columns()
+		done <- rows.Next(make([]driver.Value, 1))
+	}()
+	select {
+	case <-started:
+	case <-time.After(contextTestTimeout):
+		t.Fatal("query did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Next error = %v, want context.Canceled", err)
+		}
+	case <-time.After(contextTestTimeout):
+		_ = stopContextTestQuery(t, stopQuery, done)
+		t.Fatal("Columns did not return after cancellation")
+	}
+}
+
+func TestColumnsPanicClearsActiveRows(t *testing.T) {
+	conn := openContextTestConn(t)
+	if err := conn.RegisterFunc("columns_panic", func() int64 { panic("test") }, false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rows, err := conn.QueryContext(ctx, "SELECT columns_panic()", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Columns did not panic")
+			}
+		}()
+		rows.Columns()
+	}()
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if conn.activeRows != nil {
+		t.Error("active rows are still set")
+	}
+}
