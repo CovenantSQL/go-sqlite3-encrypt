@@ -30,7 +30,7 @@ func TestDefensiveIndex(t *testing.T) {
 // A connection that still knows a table as a shadow table reads the schema again.
 func TestDefensiveAfterChange(t *testing.T) {
 	for _, q := range []string{
-		"INSERT INTO f_segdir VALUES (1)",
+		"INSERT INTO f_segdir (root) VALUES (1)",
 		"CREATE INDEX i ON f_segdir (root)",
 		"CREATE TRIGGER t AFTER INSERT ON f_segdir BEGIN SELECT 1; END",
 		"CREATE TRIGGER t AFTER INSERT ON s BEGIN INSERT INTO f_segdir VALUES (1); END",
