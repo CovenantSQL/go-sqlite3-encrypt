@@ -254441,6 +254441,7 @@ static int sqlite3Fts5ConfigLoad(Fts5Config *pConfig, int iCookie){
    && iVersion!=FTS5_CURRENT_VERSION_SECUREDELETE
   ){
     rc = SQLITE_ERROR;
+    /* go-sqlite3-encrypt: do not suggest 'rebuild', it is refused too */
     sqlite3Fts5ConfigErrmsg(pConfig, "invalid fts5 file format "
         "(found %d, expected %d or %d)",
         iVersion, FTS5_CURRENT_VERSION, FTS5_CURRENT_VERSION_SECUREDELETE

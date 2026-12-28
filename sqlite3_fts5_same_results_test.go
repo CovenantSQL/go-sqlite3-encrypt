@@ -442,7 +442,7 @@ func TestFTS5WrongVersion(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		var n int
 		err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'one'").Scan(&n)
-		if err == nil || !strings.Contains(err.Error(), "invalid fts5 file format") {
+		if err == nil || !strings.HasSuffix(err.Error(), "expected 4 or 5)") {
 			t.Errorf("query %d: got %d rows, error %v", i, n, err)
 		}
 	}
