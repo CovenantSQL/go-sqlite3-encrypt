@@ -463,6 +463,7 @@ func TestFTS5RebuildOnOtherConnection(t *testing.T) {
 	}
 }
 
+// The transaction can go on, so the command must fail before it deletes the index.
 func TestFTS5RebuildAfterError(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "test.db")
 	conn := openFTS5(t, name)
@@ -473,11 +474,12 @@ func TestFTS5RebuildAfterError(t *testing.T) {
 		"INSERT INTO f(f, rank) VALUES ('automerge', 8)")
 	want := storedFTS5(t, conn)
 	conn = openFTS5(t, name)
-	execFTS5(t, conn, "SELECT a FROM f WHERE 0") // opens the table
-	failFTS5Load(t, conn, 2)                     // the first one begins the transaction
+	execFTS5(t, conn, "SELECT a FROM f WHERE 0", "BEGIN") // opens the table
+	failFTS5Load(t, conn, 2)                              // the first one is at the start of a write
 	if _, err := conn.ExecContext(context.Background(), "INSERT INTO f(f) VALUES ('rebuild')"); err == nil {
 		t.Error("no error")
 	}
+	execFTS5(t, conn, "COMMIT")
 	if got := storedFTS5(t, conn); got != want {
 		t.Errorf("stored\n%s\nwant\n%s", got, want)
 	}
