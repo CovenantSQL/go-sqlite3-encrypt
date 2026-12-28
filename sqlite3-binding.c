@@ -136818,7 +136818,10 @@ SQLITE_PRIVATE void sqlite3CreateIndex(
   pDb = &db->aDb[iDb];
 
   assert( pTab!=0 );
-  if( sqlite3StrNICmp(pTab->zName, "sqlite_", 7)==0
+  if( (sqlite3StrNICmp(pTab->zName, "sqlite_", 7)==0
+       /* go-sqlite3-encrypt: a REPLACE into a shadow table with another unique
+       ** index can delete rows the virtual table needs */
+       || ((pTab->tabFlags & TF_Shadow)!=0 && sqlite3ReadOnlyShadowTables(db)))
        && db->init.busy==0
        && pTblName!=0
   ){
