@@ -210,6 +210,7 @@ func TestFTS5SameIndex(t *testing.T) {
 		{"secure-delete", "", "", "INSERT INTO f(f, rank) VALUES ('secure-delete', 1)", "DELETE FROM f WHERE rowid = 2"},
 		{"name in capitals", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'), ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		{"both names stored", "", "INSERT INTO f(f, rank) VALUES ('rank', 'bm25(1.0)'); INSERT INTO f_config VALUES ('RANK', 'bm25(2.0)'); INSERT INTO f(f, rank) VALUES ('RANK', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
+		{"setting skipped", "", "CREATE TRIGGER t BEFORE INSERT ON f_config BEGIN SELECT RAISE(IGNORE); END; INSERT INTO f(f, rank) VALUES ('rank', 'bm25(10.0)')", "", "INSERT INTO r SELECT rank FROM f WHERE f MATCH 'one'"},
 		// The index begins with a counter of the changes of the settings.
 		{"rebuild after open", "", "INSERT INTO f(f, rank) VALUES ('automerge', 8)", "", "INSERT INTO f(f) VALUES ('rebuild')"},
 		{"delete-all after rollback", ", content=''", "", "INSERT INTO f(f, rank) VALUES ('automerge', 8)", "INSERT INTO f(f) VALUES ('delete-all')"},
