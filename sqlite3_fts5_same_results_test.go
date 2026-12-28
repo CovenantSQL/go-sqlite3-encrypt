@@ -566,7 +566,7 @@ func TestFTS5SecureDelete(t *testing.T) {
 			"DELETE FROM f WHERE rowid = 1", "INSERT INTO f(rowid, a) VALUES (1, " + text + ")",
 			"INSERT INTO f(f, rank) VALUES ('merge', 100)",
 			on, "DELETE FROM f WHERE rowid = 1"}},
-		{"older entry after a part of a merge", "", count + "'one AND seven'", 399, []string{
+		{"older entry after a part of a merge", "", count + "'two'", 399, []string{
 			rows + text + " FROM i", "INSERT INTO f(rowid, a) VALUES (401, 'one')", "INSERT INTO f(f) VALUES ('optimize')",
 			"DELETE FROM f WHERE rowid = 1", "INSERT INTO f(rowid, a) VALUES (1, " + text + ")",
 			"INSERT INTO f(f, rank) VALUES ('merge', 1)",
