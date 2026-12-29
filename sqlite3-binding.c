@@ -200109,6 +200109,7 @@ SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
     sqlite3Error(db, SQLITE_OK);
   }
   sqlite3DbFree(db, v.zErrMsg);
+  rc = sqlite3ApiExit(db, rc);
   sqlite3_mutex_leave(db->mutex);
   return rc;
 }
