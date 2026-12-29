@@ -124,6 +124,10 @@ func TestRowsOfEarlierQuery(t *testing.T) {
 				t.Fatal(err)
 			}
 			use()
+			if err := stmt.Close(); err != nil {
+				t.Error(err)
+			}
+			use()
 			if err := earlier.Close(); err != nil {
 				t.Error(err)
 			}
