@@ -106,6 +106,14 @@ func TestResetSchema(t *testing.T) {
 	if cols := resetSchemaColumns(t, conn); !reflect.DeepEqual(cols, []string{"a", "b"}) {
 		t.Errorf("columns after the reset: %v, want [a b]", cols)
 	}
+
+	exec("BEGIN; DROP TABLE c; CREATE TABLE c (a, b, d)")
+	if err := resetSchema(conn); err != nil {
+		t.Fatal(err)
+	}
+	if cols := resetSchemaColumns(t, conn); !reflect.DeepEqual(cols, []string{"a", "b", "d"}) {
+		t.Errorf("columns after the reset in a transaction: %v, want [a b d]", cols)
+	}
 }
 
 // What a full-text table has buffered in the open transaction must not get
