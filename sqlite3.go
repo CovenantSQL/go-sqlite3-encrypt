@@ -2856,20 +2856,22 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 	rc.s.mu.Lock()
 	defer rc.s.mu.Unlock()
 
+	if rc.run == rc.s.runs {
+		rc.firstStepLocked()
+	}
+	if err := rc.pendingErr; err != nil {
+		rc.pendingStep, rc.pendingErr = -1, nil
+		return err
+	}
 	if rc.s.closed {
 		return io.EOF
 	}
 	if rc.run != rc.s.runs {
 		return errors.New("sqlite3: the statement of these rows has been run again")
 	}
-
-	rc.firstStepLocked()
-	if rv, err := rc.pendingStep, rc.pendingErr; rv >= 0 {
-		rc.pendingStep, rc.pendingErr = -1, nil
-		if err == nil {
-			err = rc.ctx.Err()
-		}
-		if err != nil {
+	if rv := rc.pendingStep; rv >= 0 {
+		rc.pendingStep = -1
+		if err := rc.ctx.Err(); err != nil {
 			return err
 		}
 		return rc.readStepResultLocked(dest, rv)

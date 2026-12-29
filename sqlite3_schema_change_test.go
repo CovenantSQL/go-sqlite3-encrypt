@@ -237,7 +237,16 @@ func TestErrorOfColumns(t *testing.T) {
 	for _, step := range []struct {
 		name           string
 		prepared, next bool
-	}{{"Close", false, false}, {"Close, prepared", true, false}, {"Next", false, true}, {"Next, prepared", true, true}} {
+		before         func(driver.Stmt) error
+	}{
+		{"Close", false, false, nil}, {"Close, prepared", true, false, nil},
+		{"Next", false, true, nil}, {"Next, prepared", true, true, nil},
+		{"Next, closed", true, true, driver.Stmt.Close},
+		{"Next, run again", true, true, func(stmt driver.Stmt) error {
+			_, err := stmt.Query(nil)
+			return err
+		}},
+	} {
 		t.Run(step.name, func(t *testing.T) {
 			conn := openContextTestConn(t)
 			if _, err := conn.Exec("CREATE TABLE t (a UNIQUE)", nil); err != nil {
@@ -245,12 +254,12 @@ func TestErrorOfColumns(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			var stmt driver.Stmt
 			var rows driver.Rows
 			var err error
 			if step.prepared {
-				stmt, prepareErr := conn.Prepare(insert)
-				if prepareErr != nil {
-					t.Fatal(prepareErr)
+				if stmt, err = conn.Prepare(insert); err != nil {
+					t.Fatal(err)
 				}
 				defer stmt.Close()
 				rows, err = stmt.(*SQLiteStmt).QueryContext(ctx, nil)
@@ -262,6 +271,11 @@ func TestErrorOfColumns(t *testing.T) {
 			}
 			rows.Columns()
 			cancel()
+			if step.before != nil {
+				if err := step.before(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if step.next {
 				err = rows.Next(make([]driver.Value, 1))
 			} else {
