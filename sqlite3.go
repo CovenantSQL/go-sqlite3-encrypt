@@ -153,9 +153,10 @@ _sqlite3_reset_clear(sqlite3_stmt* stmt)
 
 #ifdef SQLITE_ENABLE_UNLOCK_NOTIFY
 extern int _sqlite3_step_blocking(sqlite3_stmt *stmt);
-extern int _sqlite3_step_row_blocking(sqlite3_stmt* stmt, long long* rowid, long long* changes);
 extern int _sqlite3_prepare_v2_blocking(sqlite3 *db, const char *zSql, int nBytes, sqlite3_stmt **ppStmt, const char **pzTail);
 #endif
+
+static int _sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes);
 
 // Combined prepare+step+finalize for simple exec without parameters.
 // Reduces CGO crossings from ~6 to 1 for the common no-args exec case.
@@ -189,13 +190,7 @@ _sqlite3_exec_no_args(sqlite3* db, const char* zSql, int nBytes, long long* rowi
     *pzTail = 0;
     return SQLITE_OK;
   }
-#ifdef SQLITE_ENABLE_UNLOCK_NOTIFY
-  rv = _sqlite3_step_row_blocking(stmt, rowid, changes);
-#else
-  rv = sqlite3_step(stmt);
-  *rowid = (long long) sqlite3_last_insert_rowid(db);
-  *changes = (long long) sqlite3_changes(db);
-#endif
+  rv = _sqlite3_step_row_internal(stmt, rowid, changes);
   sqlite3_finalize(stmt);
   *pzTail = tail;
   return rv;
@@ -207,12 +202,6 @@ static int
 _sqlite3_step_internal(sqlite3_stmt *stmt)
 {
   return _sqlite3_step_blocking(stmt);
-}
-
-static int
-_sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
-{
-  return _sqlite3_step_row_blocking(stmt, rowid, changes);
 }
 
 static int
@@ -229,37 +218,47 @@ _sqlite3_step_internal(sqlite3_stmt *stmt)
 }
 
 static int
-_sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
-{
-  int rv = sqlite3_step(stmt);
-  sqlite3* db = sqlite3_db_handle(stmt);
-  *rowid = (long long) sqlite3_last_insert_rowid(db);
-  *changes = (long long) sqlite3_changes(db);
-  return rv;
-}
-
-static int
 _sqlite3_prepare_v2_internal(sqlite3 *db, const char *zSql, int nBytes, sqlite3_stmt **ppStmt, const char **pzTail)
 {
   return sqlite3_prepare_v2(db, zSql, nBytes, ppStmt, pzTail);
 }
 #endif
 
+// Runs a statement for Exec. If it returns rows, end it: only then are the
+// changes of an INSERT with RETURNING counted and, if no transaction is open
+// and no other statement writes, committed. A write has to run to its last row,
+// because an incremental_vacuum frees one page for each, and SQLite only then
+// looks whether the WAL needs a checkpoint.
+static int
+_sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
+{
+  int rv = _sqlite3_step_internal(stmt);
+  sqlite3* db = sqlite3_db_handle(stmt);
+  while (rv == SQLITE_ROW) {
+    rv = sqlite3_stmt_readonly(stmt) ? sqlite3_reset(stmt) : _sqlite3_step_internal(stmt);
+  }
+  *rowid = (long long) sqlite3_last_insert_rowid(db);
+  *changes = (long long) sqlite3_changes(db);
+  return rv;
+}
+
 // Steps a statement once and reports the post-step column count and the
-// cumulative re-prepare count, in a single CGO crossing. Used for the
-// eager first step of cached statements: only after the first step is an
-// expired statement guaranteed to have been re-prepared following a
-// schema change, so only then do the column count and metadata describe
-// the current schema.
+// cumulative re-prepare count, or -1 if SQLite is older than 3.20.0 and has
+// no such count, in a single CGO crossing. Used for the first step of a
+// query: only after it is an expired statement guaranteed to have been
+// re-prepared following a schema change, so only then do the column count
+// and metadata describe the current schema.
 static int
 _sqlite3_step_columns(sqlite3_stmt* stmt, int* ncol, int* repreps)
 {
   int rv = _sqlite3_step_internal(stmt);
   *ncol = sqlite3_column_count(stmt);
-#ifdef SQLITE_STMTSTATUS_REPREPARE
-  *repreps = sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_REPREPARE, 0);
-#else
   *repreps = -1;
+#ifdef SQLITE_STMTSTATUS_REPREPARE
+  // The library can be older than the header with USE_LIBSQLITE3.
+  if (sqlite3_libversion_number() >= 3020000) {
+    *repreps = sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_REPREPARE, 0);
+  }
 #endif
   return rv;
 }
@@ -551,9 +550,13 @@ type SQLiteStmt struct {
 	cacheKey    string
 	metadata    *sqliteStmtMetadata
 	// repreps is the statement's cumulative re-prepare count observed
-	// at the last eager first step; a change means SQLite re-prepared
-	// the statement after a schema change and metadata must be rebuilt.
+	// at the last first step; a change means SQLite re-prepared the
+	// statement, after a schema change or because a parameter was bound
+	// again, and metadata must be rebuilt.
 	repreps C.int
+	// runs counts the calls of Query and Exec. Each of them resets the
+	// statement, so the rows of an earlier one must not use it any more.
+	runs uint64
 }
 
 type sqliteStmtMetadata struct {
@@ -570,16 +573,18 @@ type SQLiteResult struct {
 // SQLiteRows implements driver.Rows.
 type SQLiteRows struct {
 	s                *SQLiteStmt
-	nc               int32 // Number of columns
-	cls              bool  // True if we need to close the parent statement in Close
+	run              uint64 // Value of s.runs while the rows can use s
+	nc               int32  // Number of columns, -1 before the first step
+	cls              bool   // True if we need to close the parent statement in Close
 	cols             []string
 	decltype         []string
 	colvals          *C.sqlite3_go_col
 	ctx              context.Context // no better alternative to pass context into Next() method
 	stopCancellation func() bool
-	// pendingStep buffers the result of the eager first step taken for
-	// cached statements in query(); -1 when no step is buffered.
+	// pendingStep and pendingErr buffer the result of the first step for
+	// Next, or its error for Close; pendingStep is -1 when no step is buffered.
 	pendingStep C.int
+	pendingErr  error
 	closemu     sync.Mutex
 }
 
@@ -1146,7 +1151,7 @@ func (c *SQLiteConn) execNoArgs(query string) (driver.Result, error) {
 			query = ""
 		}
 		C.free(unsafe.Pointer(pquery))
-		if rv != C.SQLITE_ROW && rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
+		if rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
 			return nil, c.lastError()
 		}
 		res = &SQLiteResult{id: int64(rowid), changes: int64(changes)}
@@ -1812,18 +1817,6 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 		return nil, err
 	}
 
-	if conn.stmtCacheEnabled && int(C.sqlite3_libversion_number()) < 3020000 {
-		// Schema-change detection for cached statements relies on
-		// SQLITE_STMTSTATUS_REPREPARE (3.20.0); with an older runtime
-		// library run without the cache rather than risk serving
-		// statements whose metadata a schema change has expired. The
-		// compile-time check in _sqlite3_step_columns is not enough:
-		// with USE_LIBSQLITE3 the header and the runtime library can
-		// differ.
-		conn.stmtCache = nil
-		conn.stmtCacheEnabled = false
-	}
-
 	exec := func(s string) error {
 		cs := C.CString(s)
 		rv := C.sqlite3_exec(db, cs, nil, nil, nil)
@@ -2186,24 +2179,13 @@ func (c *SQLiteConn) takeCachedStmt(query string) *SQLiteStmt {
 	return nil
 }
 
-func (c *SQLiteConn) putCachedStmt(s *SQLiteStmt) bool {
-	if c == nil || s == nil || s.s == nil || s.cacheKey == "" {
-		return false
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.putCachedStmtLocked(s)
-}
-
-func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) bool {
-	if c.db == nil {
-		return false
-	}
-	rv := C._sqlite3_reset_clear(s.s)
-	if rv != C.SQLITE_ROW && rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
-		return false
+// putCachedStmtLocked resets s and puts it into the cache. If s has not ended,
+// the reset can commit what s has written, and that can fail. The error does not
+// concern the next run of s.
+func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) error {
+	var err error
+	if rv := C._sqlite3_reset_clear(s.s); rv != C.SQLITE_OK {
+		err = c.lastError()
 	}
 	// If full, finalize the LRU entry at index 0 and shift left; the
 	// freed tail slot is immediately reused by the append below.
@@ -2213,7 +2195,7 @@ func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) bool {
 		c.stmtCache = c.stmtCache[:len(c.stmtCache)-1]
 	}
 	c.stmtCache = append(c.stmtCache, s)
-	return true
+	return err
 }
 
 func (c *SQLiteConn) closeCachedStmtsLocked() {
@@ -2423,16 +2405,13 @@ func (s *SQLiteStmt) Close() error {
 	}
 	if s.cacheKey != "" {
 		conn.mu.Lock()
+		defer conn.mu.Unlock()
 		if conn.db == nil {
-			conn.mu.Unlock()
 			return errors.New("sqlite statement with already closed database connection")
 		}
-		if conn.putCachedStmtLocked(s) {
-			conn.mu.Unlock()
-			return nil
-		}
-		conn.mu.Unlock()
-	} else if !conn.dbConnOpen() {
+		return conn.putCachedStmtLocked(s)
+	}
+	if !conn.dbConnOpen() {
 		return errors.New("sqlite statement with already closed database connection")
 	}
 	s.s = nil
@@ -2559,6 +2538,7 @@ func (s *SQLiteStmt) bindError(v driver.Value) error {
 }
 
 func (s *SQLiteStmt) bind(args []driver.NamedValue) error {
+	s.runs++
 	rv := C._sqlite3_reset_clear(s.s)
 	if rv != C.SQLITE_ROW && rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
 		return s.c.lastError()
@@ -2617,31 +2597,19 @@ func (s *SQLiteStmt) query(ctx context.Context, args []driver.NamedValue) (drive
 
 	rows := &SQLiteRows{
 		s:           s,
+		run:         s.runs,
+		nc:          -1,
 		cls:         s.cls,
 		ctx:         ctx,
 		pendingStep: -1,
 	}
-	if s.cacheKey != "" {
-		// A schema change expires cached statements and SQLite only
-		// re-prepares them on their next step, so the column count and
-		// metadata read before stepping could describe the old schema.
-		// Take the query's first step eagerly (it was going to run at
-		// the first Next anyway) and read them afterwards.
-		rv, err := rows.eagerFirstStepLocked()
-		if err != nil {
-			return nil, err
-		}
-		rows.pendingStep = rv
-	} else {
-		rows.nc = int32(C.sqlite3_column_count(s.s))
+	if s.cacheKey != "" && s.Readonly() {
+		// A PRAGMA such as foreign_keys has to take a step, or the statements
+		// in the cache go on without it, itself included.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rows.firstStepLocked()
 	}
-	if rows.nc > 0 {
-		rows.colvals = (*C.sqlite3_go_col)(C.malloc(C.size_t(rows.nc) * C.size_t(unsafe.Sizeof(C.sqlite3_go_col{}))))
-		if rows.colvals == nil {
-			return nil, errors.New("sqlite3: failed to allocate row buffer")
-		}
-	}
-
 	return rows, nil
 }
 
@@ -2719,7 +2687,7 @@ func (s *SQLiteStmt) execSync(args []driver.NamedValue) (driver.Result, error) {
 
 	var rowid, changes C.longlong
 	rv := C._sqlite3_step_row_internal(s.s, &rowid, &changes)
-	if rv != C.SQLITE_ROW && rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
+	if rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
 		err := s.c.lastError()
 		C._sqlite3_reset_clear(s.s)
 		return nil, err
@@ -2754,21 +2722,23 @@ func (rc *SQLiteRows) Close() error {
 		rc.colvals = nil
 	}
 	s.mu.Lock()
-	if s.closed {
+	err := rc.pendingErr // Next has not returned it
+	if s.closed || rc.run != s.runs {
 		s.mu.Unlock()
-		return nil
+		return err
 	}
 	if rc.cls {
 		s.mu.Unlock()
-		return s.Close()
+		if closeErr := s.Close(); err == nil {
+			err = closeErr
+		}
+		return err
 	}
-	rv := C.sqlite3_reset(s.s)
-	if rv != C.SQLITE_OK {
-		s.mu.Unlock()
-		return s.c.lastError()
+	if rv := C.sqlite3_reset(s.s); rv != C.SQLITE_OK && err == nil {
+		err = s.c.lastError()
 	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (c *SQLiteConn) interruptActiveRows(rows *SQLiteRows) {
@@ -2835,13 +2805,19 @@ func (s *SQLiteStmt) declTypesLocked(n int) []string {
 	return s.metadata.decltype
 }
 
-// Columns return column names.
+// Columns return column names. If Next has not been called yet, Columns takes
+// the first step of the query, because the names can change with it. Next
+// returns the error of that step, or Close if Next is not called.
 func (rc *SQLiteRows) Columns() []string {
 	if rc.s == nil {
 		return rc.cols
 	}
 	rc.s.mu.Lock()
 	defer rc.s.mu.Unlock()
+	if rc.run != rc.s.runs {
+		return rc.cols
+	}
+	rc.firstStepLocked()
 	if rc.s.s != nil && int(rc.nc) != len(rc.cols) {
 		if rc.s.cacheMetadata() {
 			rc.cols = rc.s.columnNamesLocked(int(rc.nc))
@@ -2869,13 +2845,17 @@ func (rc *SQLiteRows) declTypes() []string {
 	return rc.decltype
 }
 
-// DeclTypes return column types.
+// DeclTypes return column types. Like Columns, it can take the first step.
 func (rc *SQLiteRows) DeclTypes() []string {
 	if rc.s == nil {
 		return rc.decltype
 	}
 	rc.s.mu.Lock()
 	defer rc.s.mu.Unlock()
+	if rc.run != rc.s.runs {
+		return rc.decltype
+	}
+	rc.firstStepLocked()
 	return rc.declTypes()
 }
 
@@ -2887,24 +2867,27 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 	rc.s.mu.Lock()
 	defer rc.s.mu.Unlock()
 
-	if rc.s.closed {
-		return io.EOF
+	if rc.run == rc.s.runs {
+		rc.firstStepLocked()
 	}
-
+	if err := rc.pendingErr; err != nil {
+		rc.pendingStep, rc.pendingErr = -1, nil
+		return err
+	}
+	if rc.run != rc.s.runs || rc.s.closed {
+		return errors.New("sqlite3: the statement of these rows has been run again or closed")
+	}
 	if rv := rc.pendingStep; rv >= 0 {
 		rc.pendingStep = -1
+		if err := rc.ctx.Err(); err != nil {
+			return err
+		}
 		return rc.readStepResultLocked(dest, rv)
 	}
 
-	if rc.stopCancellation == nil {
-		if rc.ctx.Done() == nil {
-			rv := C._sqlite3_step_internal(rc.s.s)
-			return rc.readStepResultLocked(dest, rv)
-		}
-		conn := rc.s.c
-		rc.stopCancellation = context.AfterFunc(rc.ctx, func() {
-			conn.interruptActiveRows(rc)
-		})
+	if rc.ctx.Done() == nil {
+		rv := C._sqlite3_step_internal(rc.s.s)
+		return rc.readStepResultLocked(dest, rv)
 	}
 	if err := rc.ctx.Err(); err != nil {
 		return err
@@ -2917,53 +2900,45 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 	return err
 }
 
-// eagerFirstStepLocked performs the first step of a cached statement
-// under the same cancellation rules as Next, records the post-step
-// column count, and drops the statement's cached metadata when SQLite
-// re-prepared it after a schema change. Note that this runs the first
-// step at query time, so a data-modifying statement issued through
-// Query executes even if Next is never called.
-func (rc *SQLiteRows) eagerFirstStepLocked() (C.int, error) {
+// firstStepLocked takes the first step of a query, unless it has been taken or
+// the context is canceled, and buffers the result for Next. If another
+// connection has changed the schema, SQLite can re-prepare the statement in
+// this step. So the column count is read after it, and the statement's cached
+// metadata is dropped if SQLite has re-prepared it.
+func (rc *SQLiteRows) firstStepLocked() {
 	s := rc.s
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if rc.ctx.Done() != nil && rc.stopCancellation == nil {
+	if rc.nc >= 0 {
+		return
+	}
+	if s.closed || s.s == nil {
+		rc.nc = 0
+		return
+	}
+	if rc.ctx.Done() != nil {
 		conn := s.c
 		rc.stopCancellation = context.AfterFunc(rc.ctx, func() {
 			conn.interruptActiveRows(rc)
 		})
-	}
-	if err := rc.ctx.Err(); err != nil {
-		rc.stopWatchingCancellation()
-		return 0, err
+		if rc.ctx.Err() != nil {
+			rc.nc = int32(C.sqlite3_column_count(s.s))
+			return
+		}
+		rc.startStepping()
+		defer rc.finishStepping()
 	}
 	var ncol, repreps C.int
-	var rv C.int
-	if rc.ctx.Done() == nil {
-		rv = C._sqlite3_step_columns(s.s, &ncol, &repreps)
-	} else {
-		rc.startStepping()
-		rv = C._sqlite3_step_columns(s.s, &ncol, &repreps)
-		rc.finishStepping()
-	}
-	if err := rc.ctx.Err(); err != nil {
-		rc.stopWatchingCancellation()
-		C._sqlite3_reset_clear(s.s)
-		return 0, err
-	}
-	if rv != C.SQLITE_ROW && rv != C.SQLITE_DONE {
-		rc.stopWatchingCancellation()
-		err := s.c.lastError()
-		C._sqlite3_reset_clear(s.s)
-		return 0, err
-	}
+	rc.pendingStep = C._sqlite3_step_columns(s.s, &ncol, &repreps)
 	rc.nc = int32(ncol)
-	if repreps != s.repreps {
+	if repreps < 0 || repreps != s.repreps {
 		s.repreps = repreps
 		s.metadata = nil
 	}
-	return rv, nil
+	if rc.pendingStep != C.SQLITE_ROW && rc.pendingStep != C.SQLITE_DONE {
+		rc.pendingErr = rc.readStepResultLocked(nil, rc.pendingStep)
+		if err := rc.ctx.Err(); err != nil {
+			rc.pendingErr = err
+		}
+	}
 }
 
 func (rc *SQLiteRows) stepCancellableLocked() C.int {
@@ -2987,6 +2962,15 @@ func (rc *SQLiteRows) readStepResultLocked(dest []driver.Value, rv C.int) error 
 	rc.declTypes()
 	if len(dest) == 0 {
 		return nil
+	}
+	if len(dest) > int(rc.nc) {
+		return fmt.Errorf("sqlite3: %d values for a row of %d columns", len(dest), rc.nc)
+	}
+	if rc.colvals == nil {
+		rc.colvals = (*C.sqlite3_go_col)(C.malloc(C.size_t(rc.nc) * C.size_t(unsafe.Sizeof(C.sqlite3_go_col{}))))
+		if rc.colvals == nil {
+			return errors.New("sqlite3: failed to allocate row buffer")
+		}
 	}
 	C._sqlite3_column_values(rc.s.s, C.int(len(dest)), rc.colvals)
 	colvals := (*[(math.MaxInt32 - 1) / unsafe.Sizeof(C.sqlite3_go_col{})]C.sqlite3_go_col)(unsafe.Pointer(rc.colvals))[:len(dest):len(dest)]

@@ -10,6 +10,8 @@ package sqlite3
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -110,9 +112,6 @@ func TestStmtCacheReuseReturnsSameHandle(t *testing.T) {
 	defer conn.Close()
 
 	c := conn.(*SQLiteConn)
-	if !c.stmtCacheEnabled {
-		t.Skip("statement cache disabled on this SQLite runtime")
-	}
 	ctx := context.Background()
 
 	const q = "SELECT 42"
@@ -243,6 +242,34 @@ func TestStmtCacheTempSchemaChange(t *testing.T) {
 	}
 	if want := []string{"a", "b"}; !reflect.DeepEqual(cols, want) {
 		t.Fatalf("columns after temp ALTER: got %v, want %v", cols, want)
+	}
+}
+
+// A PRAGMA whose rows nobody reads must also apply to the statements in the
+// cache, and again if it is in the cache itself.
+func TestStmtCachePragma(t *testing.T) {
+	c, err := (&SQLiteDriver{}).Open(":memory:?_stmt_cache_size=8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	conn := c.(*SQLiteConn)
+	if _, err := conn.Exec("CREATE TABLE p (a PRIMARY KEY); CREATE TABLE t (a REFERENCES p)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		for _, on := range []bool{false, true} {
+			rows, err := conn.Query(fmt.Sprintf("PRAGMA foreign_keys = %v", on), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rows.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Exec("INSERT INTO t VALUES (?)", []driver.Value{int64(1)}); (err != nil) != on {
+				t.Errorf("run %d, foreign keys %v: insert without a parent row: %v", i, on, err)
+			}
+		}
 	}
 }
 

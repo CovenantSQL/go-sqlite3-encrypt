@@ -20,7 +20,7 @@ import (
 
 // ColumnTypeDatabaseTypeName implement RowsColumnTypeDatabaseTypeName.
 func (rc *SQLiteRows) ColumnTypeDatabaseTypeName(i int) string {
-	return C.GoString(C.sqlite3_column_decltype(rc.s.s, C.int(i)))
+	return rc.declType(i)
 }
 
 /*
@@ -41,7 +41,26 @@ func (rc *SQLiteRows) ColumnTypeNullable(i int) (nullable, ok bool) {
 // ColumnTypeScanType implement RowsColumnTypeScanType.
 func (rc *SQLiteRows) ColumnTypeScanType(i int) reflect.Type {
 	//ct := C.sqlite3_column_type(rc.s.s, C.int(i))  // Always returns 5
-	return scanType(C.GoString(C.sqlite3_column_decltype(rc.s.s, C.int(i))))
+	return scanType(rc.declType(i))
+}
+
+// declType returns the declared type of a column as the schema has it. Like
+// Columns, it takes the first step of the query. It returns "" if the rows are
+// closed or the statement has been run again.
+func (rc *SQLiteRows) declType(i int) string {
+	if rc.s == nil {
+		return ""
+	}
+	rc.s.mu.Lock()
+	defer rc.s.mu.Unlock()
+	if rc.run != rc.s.runs {
+		return ""
+	}
+	rc.firstStepLocked()
+	if rc.s.s == nil {
+		return ""
+	}
+	return C.GoString(C.sqlite3_column_decltype(rc.s.s, C.int(i)))
 }
 
 const (
