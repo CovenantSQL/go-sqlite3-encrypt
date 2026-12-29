@@ -200071,6 +200071,8 @@ SQLITE_API void _sqlite3_reset_changes(sqlite3 *db){
 ** until the transaction ends, next to the one that a later statement connects.
 ** So first end its part in the transaction, as COMMIT does: xSync writes what
 ** it has buffered, which the new object has to find, and xCommit lets it go.
+** Unlike a failed COMMIT, a failed xSync does not roll the transaction back,
+** unless its error has already done so.
 */
 SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
   int rc = SQLITE_OK;
@@ -200080,6 +200082,15 @@ SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
   sqlite3_mutex_enter(db->mutex);
   if( db->nVdbeWrite==0 ) rc = sqlite3VtabSync(db, &v);
   if( rc!=SQLITE_OK ){
+    /* A statement of xSync that fails with an error such as SQLITE_FULL rolls
+    ** the transaction back, but sqlite3VtabSync() hides the virtual tables from
+    ** that rollback. So tell them now, or they would write what they have
+    ** buffered in the next transaction. The rollback also keeps a read lock if
+    ** they have a statement open. Release it, unless other rows are open. */
+    if( db->autoCommit ){
+      sqlite3VtabRollback(db);
+      if( db->nVdbeActive==0 ) sqlite3RollbackAll(db, SQLITE_OK);
+    }
     sqlite3ErrorWithMsg(db, rc, v.zErrMsg ? "%s" : 0, v.zErrMsg);
   }else if( db->nVdbeActive>0 ){
     /* Not before xSync: until then, an R-Tree table that was written has an
