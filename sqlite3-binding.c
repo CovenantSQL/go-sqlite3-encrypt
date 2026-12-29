@@ -200080,6 +200080,8 @@ SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
   memset(&v, 0, sizeof(v));
   v.db = db;
   sqlite3_mutex_enter(db->mutex);
+  /* Not while a statement writes, for example INSERT ... RETURNING with open
+  ** rows: an error would roll back what it has written */
   if( db->nVdbeWrite==0 ) rc = sqlite3VtabSync(db, &v);
   if( rc!=SQLITE_OK ){
     /* A statement of xSync that fails with an error such as SQLITE_FULL rolls

@@ -291,6 +291,41 @@ func TestResetSchemaFailsAndRollsBack(t *testing.T) {
 	}
 }
 
+// While a statement writes, the virtual tables must not write what they have
+// buffered: an error would roll back what the statement has done.
+func TestResetSchemaDuringWrite(t *testing.T) {
+	for _, module := range []string{"fts3", "fts4", "fts5"} {
+		t.Run(module, func(t *testing.T) {
+			conn, exec := openResetSchemaFullText(t, ":memory:", module)
+			rows, err := conn.QueryContext(context.Background(), insertResetSchemaWords+" RETURNING rowid")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			if !rows.Next() {
+				t.Fatal(rows.Err())
+			}
+			exec("PRAGMA max_page_count = 1") // no more pages than now
+			var sqliteErr Error
+			if err := resetSchema(conn); !errors.As(err, &sqliteErr) || sqliteErr.Code != ErrBusy {
+				t.Errorf("reset during a write: %v, want %v", err, ErrBusy)
+			}
+			exec("PRAGMA max_page_count = 100000")
+			if err := rows.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'w1'").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != 1 {
+				t.Errorf("found %d rows, want 1", n)
+			}
+			exec("INSERT INTO f(f) VALUES ('integrity-check')")
+		})
+	}
+}
+
 // If a table cannot write what it has buffered, and the transaction is still
 // open, the schema stays.
 func TestResetSchemaFails(t *testing.T) {
