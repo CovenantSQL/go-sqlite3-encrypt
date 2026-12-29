@@ -291,6 +291,39 @@ func TestQueryRowReturnsErrorOfCommit(t *testing.T) {
 	}
 }
 
+// A statement of a transaction is closed at once, even with open rows. They must
+// not look as if they had been read to their end.
+func TestRowsOfClosedStatement(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare("VALUES (1), (2)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := stmt.Query()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	if err := stmt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rows.Next() || rows.Err() == nil {
+		t.Error("no error for the second row")
+	}
+}
+
 func openTwoTestConns(t *testing.T) (conns [2]*SQLiteConn) {
 	t.Helper()
 	name := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_busy_timeout=0&_foreign_keys=1"

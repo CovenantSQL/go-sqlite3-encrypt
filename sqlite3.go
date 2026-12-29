@@ -2866,11 +2866,8 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 		rc.pendingStep, rc.pendingErr = -1, nil
 		return err
 	}
-	if rc.run != rc.s.runs {
-		return errors.New("sqlite3: the statement of these rows has been run again")
-	}
-	if rc.s.closed {
-		return io.EOF
+	if rc.run != rc.s.runs || rc.s.closed {
+		return errors.New("sqlite3: the statement of these rows has been run again or closed")
 	}
 	if rv := rc.pendingStep; rv >= 0 {
 		rc.pendingStep = -1
