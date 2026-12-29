@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -233,6 +235,30 @@ func TestResetSchemaFails(t *testing.T) {
 	}
 	if cols := resetSchemaColumns(t, conn); !reflect.DeepEqual(cols, []string{"a"}) {
 		t.Errorf("columns after the failed reset: %v, want [a]", cols)
+	}
+}
+
+// A reset must not leave behind what the virtual tables of the transaction hold.
+func TestResetSchemaMemory(t *testing.T) {
+	const child = "TEST_RESET_SCHEMA_MEMORY"
+	if os.Getenv(child) == "" {
+		// The limit is for the whole process, and SQL cannot remove it again.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestResetSchemaMemory$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	conn, run := openResetSchemaConn(t, ":memory:")
+	run("PRAGMA hard_heap_limit = 5000000")
+	run("CREATE VIRTUAL TABLE f USING fts4(a)")
+	run("BEGIN")
+	for i := 0; i < 1000; i++ {
+		run("INSERT INTO f VALUES ('word')")
+		if err := resetSchema(conn); err != nil {
+			t.Fatalf("reset %d: %v", i, err)
+		}
 	}
 }
 
