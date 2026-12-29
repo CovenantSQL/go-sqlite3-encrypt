@@ -225,10 +225,10 @@ _sqlite3_prepare_v2_internal(sqlite3 *db, const char *zSql, int nBytes, sqlite3_
 #endif
 
 // Runs a statement for Exec. If it returns rows, end it: only then are the
-// changes of an INSERT with RETURNING counted and, outside a transaction,
-// committed. A write has to run to its last row, because an incremental_vacuum
-// frees one page for each, and SQLite only then looks whether the WAL needs a
-// checkpoint.
+// changes of an INSERT with RETURNING counted and, if no transaction is open
+// and no other statement writes, committed. A write has to run to its last row,
+// because an incremental_vacuum frees one page for each, and SQLite only then
+// looks whether the WAL needs a checkpoint.
 static int
 _sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
 {
@@ -2179,9 +2179,9 @@ func (c *SQLiteConn) takeCachedStmt(query string) *SQLiteStmt {
 	return nil
 }
 
-// putCachedStmtLocked resets s and puts it into the cache. If s has not ended
-// and no transaction is open, the reset commits what s has written, and that
-// can fail. The error does not concern the next run of s.
+// putCachedStmtLocked resets s and puts it into the cache. If s has not ended,
+// the reset can commit what s has written, and that can fail. The error does not
+// concern the next run of s.
 func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) error {
 	var err error
 	if rv := C._sqlite3_reset_clear(s.s); rv != C.SQLITE_OK {
