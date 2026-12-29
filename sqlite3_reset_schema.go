@@ -12,9 +12,10 @@ import "C"
 
 // ResetSchema makes the connection forget the schema, so that the next
 // statement reads it again and connects to the virtual tables again, as on a
-// new connection. Without that, a virtual table can keep what it has read when
-// the connection first used it, for example the columns of the content table
-// of an FTS4 table that has been replaced since.
+// new connection, except to those that a module has without CREATE VIRTUAL
+// TABLE. Without that, a virtual table can keep what it has read when the
+// connection first used it, for example the columns of the content table of an
+// FTS4 table that has been replaced since.
 //
 // In a transaction, the virtual tables first write what they have buffered and
 // leave the transaction, as at a commit. That can change changes(), so call
