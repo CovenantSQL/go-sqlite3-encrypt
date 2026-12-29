@@ -551,8 +551,8 @@ type SQLiteStmt struct {
 	metadata    *sqliteStmtMetadata
 	// repreps is the statement's cumulative re-prepare count observed
 	// at the last first step; a change means SQLite re-prepared the
-	// statement, after a schema change or for a new value of a parameter,
-	// and metadata must be rebuilt.
+	// statement, after a schema change or because a parameter was bound
+	// again, and metadata must be rebuilt.
 	repreps C.int
 	// runs counts the calls of Query and Exec. Each of them resets the
 	// statement, so the rows of an earlier one must not use it any more.
