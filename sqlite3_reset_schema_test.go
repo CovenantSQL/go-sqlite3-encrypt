@@ -328,6 +328,34 @@ func TestResetSchemaInAuthorizer(t *testing.T) {
 	}
 }
 
+// A refused reset lets the virtual tables write what they have buffered. An open
+// query that has started to read it must still find all rows.
+func TestResetSchemaDuringFullTextQuery(t *testing.T) {
+	for _, module := range []string{"fts3", "fts4", "fts5"} {
+		t.Run(module, func(t *testing.T) {
+			conn, exec := openResetSchemaFullText(t, ":memory:", module)
+			exec("BEGIN; INSERT INTO f VALUES ('word'), ('word'), ('word')")
+			rows, err := conn.QueryContext(context.Background(), "SELECT rowid FROM f WHERE f MATCH 'word'")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			n := 0
+			for rows.Next() {
+				n++
+				var sqliteErr Error
+				if err := resetSchema(conn); !errors.As(err, &sqliteErr) || sqliteErr.Code != ErrBusy {
+					t.Errorf("reset during a query: %v, want %v", err, ErrBusy)
+				}
+			}
+			if err := rows.Err(); err != nil || n != 3 {
+				t.Errorf("read %d rows, %v, want 3", n, err)
+			}
+			exec("COMMIT; INSERT INTO f(f) VALUES ('integrity-check')")
+		})
+	}
+}
+
 // While a statement writes, the virtual tables must not write what they have
 // buffered: an error would roll back what the statement has done.
 func TestResetSchemaDuringWrite(t *testing.T) {

@@ -48,10 +48,24 @@ func TestFullTextWriteOrder(t *testing.T) {
 			for _, table := range tables {
 				exec("INSERT INTO "+table+" VALUES (?)", text.String())
 			}
-			if end == "reset" {
+			switch end {
+			case "reset":
 				if err := resetSchema(conn); err != nil {
 					t.Fatal(err)
 				}
+				continue
+			case "refused reset":
+				rows, err := conn.QueryContext(ctx, "SELECT 1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !rows.Next() {
+					t.Fatal(rows.Err())
+				}
+				if err := resetSchema(conn); err == nil {
+					t.Fatal("reset with open rows")
+				}
+				rows.Close()
 				continue
 			}
 			exec("SAVEPOINT s; RELEASE s" + end)
@@ -79,8 +93,10 @@ func TestFullTextWriteOrder(t *testing.T) {
 			if !bytes.Equal(file(a, b, "; COMMIT; BEGIN"), want) {
 				t.Errorf("%s and %s: the database depends on the transactions", a, b)
 			}
-			if !bytes.Equal(file(a, b, "reset"), want) {
-				t.Errorf("%s and %s: a reset of the schema is not like a savepoint", a, b)
+			for _, reset := range []string{"reset", "refused reset"} {
+				if !bytes.Equal(file(a, b, reset), want) {
+					t.Errorf("%s and %s: a %s of the schema is not like a savepoint", a, b, reset)
+				}
 			}
 		}
 	}
