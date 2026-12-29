@@ -36,10 +36,10 @@ import "C"
 // So each ROLLBACK TO makes the connection forget it again, and each virtual
 // table that is written after it takes more memory until the next reset or the
 // end of the transaction. Rows that still read from a table at a ROLLBACK or
-// ROLLBACK TO can end with ErrAbortRollback. A failed ATTACH or a PRAGMA
-// writable_schema=RESET ends this state, as it does after a CREATE TABLE: a
-// ROLLBACK can then leave the connection with the schema of the transaction. So
-// call ResetSchema again after them.
+// ROLLBACK TO can end with ErrAbortRollback. A failed ATTACH, a PRAGMA
+// writable_schema=RESET or a statement that fails with ErrNomem can end this
+// state, as after a CREATE TABLE: a ROLLBACK can then leave the connection with
+// the schema of the transaction. So call ResetSchema again after them.
 //
 // Do not call ResetSchema from a callback of the connection, or use it with
 // cache=shared: such connections share one schema.
