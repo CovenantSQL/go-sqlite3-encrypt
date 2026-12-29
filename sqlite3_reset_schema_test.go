@@ -195,33 +195,35 @@ func TestResetSchemaThenRollback(t *testing.T) {
 }
 
 // A full-text table that is only read after the reset must not keep what it has
-// read from a transaction that is rolled back.
+// read from a transaction or savepoint that is rolled back.
 func TestResetSchemaReadThenRollback(t *testing.T) {
 	for _, module := range []string{"fts3", "fts4", "fts5"} {
-		t.Run(module, func(t *testing.T) {
-			conn, exec := openResetSchemaFullText(t, ":memory:", module)
-			count := func(want int) {
-				t.Helper()
-				var n int
-				if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'word'").Scan(&n); err != nil {
+		for _, rollback := range []string{"ROLLBACK", "ROLLBACK TO s; COMMIT"} {
+			t.Run(module+" "+rollback, func(t *testing.T) {
+				conn, exec := openResetSchemaFullText(t, ":memory:", module)
+				count := func(want int) {
+					t.Helper()
+					var n int
+					if err := conn.QueryRowContext(context.Background(), "SELECT count(*) FROM f WHERE f MATCH 'word'").Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					if n != want {
+						t.Errorf("found %d rows, want %d", n, want)
+					}
+				}
+				exec("INSERT INTO f VALUES ('word')")
+				exec("BEGIN; SAVEPOINT s; INSERT INTO f VALUES ('word')")
+				if err := resetSchema(conn); err != nil {
 					t.Fatal(err)
 				}
-				if n != want {
-					t.Errorf("found %d rows, want %d", n, want)
-				}
-			}
-			exec("INSERT INTO f VALUES ('word')")
-			exec("BEGIN; INSERT INTO f VALUES ('word')")
-			if err := resetSchema(conn); err != nil {
-				t.Fatal(err)
-			}
-			count(2)
-			exec("ROLLBACK")
-			count(1)
-			exec("INSERT INTO f VALUES ('word')")
-			exec("INSERT INTO f(f) VALUES ('integrity-check')")
-			count(2)
-		})
+				count(2)
+				exec(rollback)
+				count(1)
+				exec("INSERT INTO f VALUES ('word')")
+				exec("INSERT INTO f(f) VALUES ('integrity-check')")
+				count(2)
+			})
+		}
 	}
 }
 
