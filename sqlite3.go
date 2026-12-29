@@ -550,8 +550,9 @@ type SQLiteStmt struct {
 	cacheKey    string
 	metadata    *sqliteStmtMetadata
 	// repreps is the statement's cumulative re-prepare count observed
-	// at the last first step; a change means SQLite re-prepared
-	// the statement after a schema change and metadata must be rebuilt.
+	// at the last first step; a change means SQLite re-prepared the
+	// statement, after a schema change or for a new value of a parameter,
+	// and metadata must be rebuilt.
 	repreps C.int
 	// runs counts the calls of Query and Exec. Each of them resets the
 	// statement, so the rows of an earlier one must not use it any more.
@@ -2924,11 +2925,11 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 	return err
 }
 
-// firstStepLocked takes the first step of a query, unless it has been taken,
-// under the same cancellation rules as Next, and buffers the result for Next.
-// If another connection has changed the schema, SQLite can re-prepare the
-// statement in this step. So the column count is read after it, and the
-// statement's cached metadata is dropped if SQLite has re-prepared it.
+// firstStepLocked takes the first step of a query, unless it has been taken or
+// the context is canceled, and buffers the result for Next. If another
+// connection has changed the schema, SQLite can re-prepare the statement in
+// this step. So the column count is read after it, and the statement's cached
+// metadata is dropped if SQLite has re-prepared it.
 func (rc *SQLiteRows) firstStepLocked() {
 	s := rc.s
 	if rc.nc >= 0 {
