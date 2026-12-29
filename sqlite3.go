@@ -240,19 +240,22 @@ _sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* chan
 }
 
 // Steps a statement once and reports the post-step column count and the
-// cumulative re-prepare count, in a single CGO crossing. Used for the
-// first step of a query: only after it is an expired statement guaranteed
-// to have been re-prepared following a schema change, so only then do the
-// column count and metadata describe the current schema.
+// cumulative re-prepare count, or -1 if SQLite is older than 3.20.0 and has
+// no such count, in a single CGO crossing. Used for the first step of a
+// query: only after it is an expired statement guaranteed to have been
+// re-prepared following a schema change, so only then do the column count
+// and metadata describe the current schema.
 static int
 _sqlite3_step_columns(sqlite3_stmt* stmt, int* ncol, int* repreps)
 {
   int rv = _sqlite3_step_internal(stmt);
   *ncol = sqlite3_column_count(stmt);
-#ifdef SQLITE_STMTSTATUS_REPREPARE
-  *repreps = sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_REPREPARE, 0);
-#else
   *repreps = -1;
+#ifdef SQLITE_STMTSTATUS_REPREPARE
+  // The library can be older than the header with USE_LIBSQLITE3.
+  if (sqlite3_libversion_number() >= 3020000) {
+    *repreps = sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_REPREPARE, 0);
+  }
 #endif
   return rv;
 }
@@ -1811,18 +1814,6 @@ func (d *SQLiteDriver) Open(dsn string) (driver.Conn, error) {
 		return nil, err
 	}
 
-	if conn.stmtCacheEnabled && int(C.sqlite3_libversion_number()) < 3020000 {
-		// Schema-change detection for cached statements relies on
-		// SQLITE_STMTSTATUS_REPREPARE (3.20.0); with an older runtime
-		// library run without the cache rather than risk serving
-		// statements whose metadata a schema change has expired. The
-		// compile-time check in _sqlite3_step_columns is not enough:
-		// with USE_LIBSQLITE3 the header and the runtime library can
-		// differ.
-		conn.stmtCache = nil
-		conn.stmtCacheEnabled = false
-	}
-
 	exec := func(s string) error {
 		cs := C.CString(s)
 		rv := C.sqlite3_exec(db, cs, nil, nil, nil)
@@ -2928,7 +2919,7 @@ func (rc *SQLiteRows) firstStepLocked() {
 	var ncol, repreps C.int
 	rc.pendingStep = C._sqlite3_step_columns(s.s, &ncol, &repreps)
 	rc.nc = int32(ncol)
-	if repreps != s.repreps {
+	if repreps < 0 || repreps != s.repreps {
 		s.repreps = repreps
 		s.metadata = nil
 	}

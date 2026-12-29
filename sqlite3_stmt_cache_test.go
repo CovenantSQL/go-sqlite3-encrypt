@@ -110,9 +110,6 @@ func TestStmtCacheReuseReturnsSameHandle(t *testing.T) {
 	defer conn.Close()
 
 	c := conn.(*SQLiteConn)
-	if !c.stmtCacheEnabled {
-		t.Skip("statement cache disabled on this SQLite runtime")
-	}
 	ctx := context.Background()
 
 	const q = "SELECT 42"
