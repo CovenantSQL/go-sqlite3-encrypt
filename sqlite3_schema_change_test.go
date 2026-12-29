@@ -150,6 +150,35 @@ func TestColumnTypeAfterSchemaChange(t *testing.T) {
 	}
 }
 
+// A caller of the driver can pass the values of an earlier query to Next, which
+// are too many if another connection has dropped a column.
+func TestNextWithTooManyValues(t *testing.T) {
+	conns := openTwoTestConns(t)
+	if _, err := conns[1].Exec("CREATE TABLE t (a, b); INSERT INTO t VALUES (1, 2), (3, 4)", nil); err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := conns[0].Prepare("SELECT * FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	if _, err := conns[1].Exec("ALTER TABLE t DROP COLUMN b", nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := stmt.Query(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	dest := make([]driver.Value, 2)
+	if err := rows.Next(dest); err == nil || err.Error() != "sqlite3: 2 values for a row of 1 columns" {
+		t.Errorf("Next returned %v, want an error", err)
+	}
+	if err := rows.Next(dest[:1]); err != nil || dest[0] != int64(3) {
+		t.Errorf("Next returned %v, %v, want the second row", dest[:1], err)
+	}
+}
+
 // Query must not run a statement: only Next and the methods for columns do.
 func TestColumnsTakesFirstStep(t *testing.T) {
 	for _, name := range []string{":memory:", ":memory:?_stmt_cache_size=8"} {

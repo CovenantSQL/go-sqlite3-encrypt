@@ -2982,6 +2982,9 @@ func (rc *SQLiteRows) readStepResultLocked(dest []driver.Value, rv C.int) error 
 	if len(dest) == 0 {
 		return nil
 	}
+	if len(dest) > int(rc.nc) {
+		return fmt.Errorf("sqlite3: %d values for a row of %d columns", len(dest), rc.nc)
+	}
 	if rc.colvals == nil {
 		rc.colvals = (*C.sqlite3_go_col)(C.malloc(C.size_t(rc.nc) * C.size_t(unsafe.Sizeof(C.sqlite3_go_col{}))))
 		if rc.colvals == nil {
