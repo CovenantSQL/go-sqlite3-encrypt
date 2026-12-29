@@ -200086,10 +200086,11 @@ SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
     ** the transaction back, but sqlite3VtabSync() hides the virtual tables from
     ** that rollback. So tell them now, or they would write what they have
     ** buffered in the next transaction. The rollback also keeps a read lock if
-    ** they have a statement open. Release it, unless other rows are open. */
+    ** they have a statement open. Release it, unless open rows read from a
+    ** table. */
     if( db->autoCommit ){
       sqlite3VtabRollback(db);
-      if( db->nVdbeActive==0 ) sqlite3RollbackAll(db, SQLITE_OK);
+      if( db->nVdbeRead==0 ) sqlite3RollbackAll(db, SQLITE_OK);
     }
     sqlite3ErrorWithMsg(db, rc, v.zErrMsg ? "%s" : 0, v.zErrMsg);
   }else if( db->nVdbeActive>0 ){

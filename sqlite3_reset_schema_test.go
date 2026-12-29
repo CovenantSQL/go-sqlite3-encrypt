@@ -14,6 +14,11 @@ import (
 	"testing"
 )
 
+// insertResetSchemaWords inserts a row into the full-text table f that needs
+// many new pages once the table writes what it has buffered.
+const insertResetSchemaWords = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) " +
+	"INSERT INTO f SELECT group_concat('w' || i, ' ') FROM n"
+
 func openResetSchemaConn(t *testing.T, name string) (*sql.Conn, func(string)) {
 	t.Helper()
 	db, err := sql.Open("sqlite3", name)
@@ -228,38 +233,61 @@ func TestResetSchemaReadThenRollback(t *testing.T) {
 }
 
 // An error can roll the transaction back. The virtual tables must then forget
-// what they have buffered in it, or they write it in the next transaction.
+// what they have buffered in it, or they write it in the next transaction. Only
+// open rows that read from a table keep the read lock.
 func TestResetSchemaFailsAndRollsBack(t *testing.T) {
+	const read = "SELECT a FROM t"
 	for _, module := range []string{"fts3", "fts4", "fts5"} {
-		t.Run(module, func(t *testing.T) {
-			name := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_busy_timeout=0"
-			conn, exec := openResetSchemaFullText(t, name, module)
-			_, execOther := openResetSchemaConn(t, name)
-			exec("CREATE VIRTUAL TABLE r USING rtree(id, x0, x1); CREATE TABLE t (a)")
-			exec("BEGIN; SAVEPOINT s; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) " +
-				"INSERT INTO f SELECT group_concat('w' || i, ' ') FROM n")
-			exec("INSERT INTO r VALUES (1, 0, 1)") // has a blob open when f fails
-			exec("PRAGMA max_page_count = 1")      // no more pages than now
-			var sqliteErr Error
-			if err := resetSchema(conn); !errors.As(err, &sqliteErr) || sqliteErr.Code != ErrFull {
-				t.Fatalf("reset without space: %v, want %v", err, ErrFull)
-			}
-			execOther("INSERT INTO t VALUES (1)") // fails if conn still has a lock
-			exec("PRAGMA max_page_count = 100000")
+		for _, query := range []string{"", "SELECT 1 UNION ALL SELECT 2", read} {
+			t.Run(module+" "+query, func(t *testing.T) {
+				name := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_busy_timeout=0"
+				conn, exec := openResetSchemaFullText(t, name, module)
+				other, execOther := openResetSchemaConn(t, name)
+				exec("CREATE VIRTUAL TABLE r USING rtree(id, x0, x1); CREATE TABLE t (a); INSERT INTO t VALUES (1), (2)")
+				exec("BEGIN; SAVEPOINT s; " + insertResetSchemaWords)
+				exec("INSERT INTO r VALUES (1, 0, 1)") // has a blob open when f fails
+				var rows *sql.Rows
+				if query != "" {
+					var err error
+					if rows, err = conn.QueryContext(context.Background(), query); err != nil {
+						t.Fatal(err)
+					}
+					defer rows.Close()
+					if !rows.Next() {
+						t.Fatal(rows.Err())
+					}
+				}
+				exec("PRAGMA max_page_count = 1") // no more pages than now
+				var sqliteErr Error
+				if err := resetSchema(conn); !errors.As(err, &sqliteErr) || sqliteErr.Code != ErrFull {
+					t.Fatalf("reset without space: %v, want %v", err, ErrFull)
+				}
+				if _, err := other.ExecContext(context.Background(), "UPDATE t SET a = a"); (err != nil) != (query == read) {
+					t.Errorf("another connection writes: %v", err)
+				}
+				if rows != nil {
+					if !rows.Next() {
+						t.Errorf("no second row after the reset: %v", rows.Err())
+					}
+					rows.Close()
+				}
+				execOther("UPDATE t SET a = a")
+				exec("PRAGMA max_page_count = 100000") // would also release the lock
 
-			exec("INSERT INTO f VALUES ('w1 last')")
-			exec("INSERT INTO f(f) VALUES ('integrity-check')")
-			exec("BEGIN; INSERT INTO r VALUES (1, 2, 3); COMMIT")
-			var n, x0 int
-			var check string
-			if err := conn.QueryRowContext(context.Background(), "SELECT (SELECT count(*) FROM f WHERE f MATCH 'w1'), "+
-				"(SELECT sum(x0) FROM r), rtreecheck('r')").Scan(&n, &x0, &check); err != nil {
-				t.Fatal(err)
-			}
-			if n != 1 || x0 != 2 || check != "ok" {
-				t.Errorf("found %d rows, x0 %d, %s, want 1 row, 2, ok", n, x0, check)
-			}
-		})
+				exec("INSERT INTO f VALUES ('w1 last')")
+				exec("INSERT INTO f(f) VALUES ('integrity-check')")
+				exec("BEGIN; INSERT INTO r VALUES (1, 2, 3); COMMIT")
+				var n, x0 int
+				var check string
+				if err := conn.QueryRowContext(context.Background(), "SELECT (SELECT count(*) FROM f WHERE f MATCH 'w1'), "+
+					"(SELECT sum(x0) FROM r), rtreecheck('r')").Scan(&n, &x0, &check); err != nil {
+					t.Fatal(err)
+				}
+				if n != 1 || x0 != 2 || check != "ok" {
+					t.Errorf("found %d rows, x0 %d, %s, want 1 row, 2, ok", n, x0, check)
+				}
+			})
+		}
 	}
 }
 
