@@ -2595,14 +2595,22 @@ func (s *SQLiteStmt) query(ctx context.Context, args []driver.NamedValue) (drive
 		return nil, err
 	}
 
-	return &SQLiteRows{
+	rows := &SQLiteRows{
 		s:           s,
 		run:         s.runs,
 		nc:          -1,
 		cls:         s.cls,
 		ctx:         ctx,
 		pendingStep: -1,
-	}, nil
+	}
+	if s.cacheKey != "" && s.Readonly() {
+		// A PRAGMA such as foreign_keys has to take a step, or the statements
+		// in the cache go on without it, itself included.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rows.firstStepLocked()
+	}
+	return rows, nil
 }
 
 // LastInsertId return last inserted ID.
