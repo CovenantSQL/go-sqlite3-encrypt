@@ -200076,14 +200076,17 @@ SQLITE_API void _sqlite3_reset_changes(sqlite3 *db){
 */
 SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
   int rc = SQLITE_OK;
+  int inCallback;                 /* True if a callback calls this */
   Vdbe v;                         /* Takes the error message of xSync */
   memset(&v, 0, sizeof(v));
   v.db = db;
   sqlite3_mutex_enter(db->mutex);
-  /* Not while a statement writes, for example INSERT ... RETURNING with open
-  ** rows: an error would roll back what it has written. And not if a callback
-  ** calls this from within xSync, when db->aVTrans is NULL. */
-  if( db->nVdbeWrite==0 && !sqlite3VtabInSync(db) ){
+  /* While a statement runs, a virtual table can be reading what its xSync
+  ** frees. Within xSync, db->aVTrans is NULL. */
+  inCallback = db->nVdbeExec>0 || sqlite3VtabInSync(db);
+  /* Also not while a statement writes, for example INSERT ... RETURNING with
+  ** open rows: an error would roll back what it has written. */
+  if( db->nVdbeWrite==0 && !inCallback ){
     rc = sqlite3VtabSync(db, &v);
   }
   if( rc!=SQLITE_OK ){
@@ -200098,7 +200101,7 @@ SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
       if( db->nVdbeRead==0 ) sqlite3RollbackAll(db, SQLITE_OK);
     }
     sqlite3ErrorWithMsg(db, rc, v.zErrMsg ? "%s" : 0, v.zErrMsg);
-  }else if( db->nVdbeActive>0 || sqlite3VtabInSync(db) ){
+  }else if( db->nVdbeActive>0 || inCallback ){
     /* Not before xSync: until then, an R-Tree table that was written has an
     ** open blob handle, which counts as a statement */
     rc = SQLITE_BUSY;
