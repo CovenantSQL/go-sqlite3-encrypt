@@ -202,8 +202,8 @@ func TestResetSchemaThenRollback(t *testing.T) {
 	exec("ROLLBACK")
 	execOther("CREATE TABLE b (y); INSERT INTO b VALUES (2)")
 	var x int
-	if err := conn.QueryRowContext(context.Background(), "SELECT x FROM a").Scan(&x); err == nil {
-		t.Errorf("read %d from a table that was rolled back", x)
+	if err := conn.QueryRowContext(context.Background(), "SELECT x FROM a").Scan(&x); err == nil || !strings.Contains(err.Error(), "no such table") {
+		t.Errorf("read %d, %v from a table that was rolled back, want no such table", x, err)
 	}
 }
 
