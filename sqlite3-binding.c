@@ -200066,6 +200066,65 @@ SQLITE_API void _sqlite3_reset_changes(sqlite3 *db){
 }
 
 /*
+** go-sqlite3-encrypt: forget the schema, as PRAGMA writable_schema=RESET does.
+** A virtual table that the open transaction has used would keep its object
+** until the transaction ends, next to the one that a later statement connects.
+** So first end its part in the transaction, as COMMIT does: xSync writes what
+** it has buffered, which the new object has to find, and after xCommit SQLite
+** lets the old one go.
+** Unlike a failed COMMIT, a failed xSync does not roll the transaction back,
+** unless its error has already done so.
+*/
+SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
+  int rc = SQLITE_OK;
+  int inCallback;                 /* True if a callback calls this */
+  Vdbe v;                         /* Takes the error message of xSync */
+  memset(&v, 0, sizeof(v));
+  v.db = db;
+  sqlite3_mutex_enter(db->mutex);
+  /* While a statement runs, a virtual table can be reading what its xSync
+  ** frees. While SQLite prepares one, it uses the schema. Within xSync,
+  ** db->aVTrans is NULL. */
+  inCallback = db->nVdbeExec>0 || db->pParse!=0 || sqlite3VtabInSync(db);
+  /* Also not while a statement writes, for example INSERT ... RETURNING with
+  ** open rows: an error would roll back what it has written. */
+  if( db->nVdbeWrite==0 && !inCallback ){
+    rc = sqlite3VtabSync(db, &v);
+  }
+  if( rc!=SQLITE_OK ){
+    /* A statement of xSync that fails with an error such as SQLITE_FULL rolls
+    ** the transaction back, but sqlite3VtabSync() hides the virtual tables from
+    ** that rollback. So tell them now, or they would write what they have
+    ** buffered in the next transaction. The rollback also keeps a read lock if
+    ** they have a statement open. Release it, unless open rows read from a
+    ** table. */
+    if( db->autoCommit ){
+      sqlite3VtabRollback(db);
+      if( db->nVdbeRead==0 ) sqlite3RollbackAll(db, SQLITE_OK);
+    }
+    sqlite3ErrorWithMsg(db, rc, v.zErrMsg ? "%s" : 0, v.zErrMsg);
+  }else if( db->nVdbeActive>0 || inCallback ){
+    /* Not before xSync: until then, an R-Tree table that was written has an
+    ** open blob handle, which counts as a statement */
+    rc = SQLITE_BUSY;
+    sqlite3ErrorWithMsg(db, rc,
+        "cannot reset the schema - SQL statements in progress");
+  }else{
+    sqlite3VtabCommit(db);
+    sqlite3ResetAllSchemasOfConnection(db);
+    /* A rollback has to reset the schema again: the transaction may have
+    ** changed it, and a virtual table that is only read from now on is not
+    ** told about the rollback */
+    if( !db->autoCommit ) db->mDbFlags |= DBFLAG_SchemaChange;
+    sqlite3Error(db, SQLITE_OK);
+  }
+  sqlite3DbFree(db, v.zErrMsg);
+  rc = sqlite3ApiExit(db, rc);
+  sqlite3_mutex_leave(db->mutex);
+  return rc;
+}
+
+/*
 ** Return the number of changes in the most recently executed DML
 ** statement.
 */

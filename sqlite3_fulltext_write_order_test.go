@@ -12,7 +12,7 @@ import (
 )
 
 // With a savepoint after each request, the database must not depend on whether
-// the requests share a transaction.
+// the requests share a transaction. ResetSchema in a transaction must do as well.
 func TestFullTextWriteOrder(t *testing.T) {
 	ctx := context.Background()
 	open := func() *sql.Conn {
@@ -48,6 +48,26 @@ func TestFullTextWriteOrder(t *testing.T) {
 			for _, table := range tables {
 				exec("INSERT INTO "+table+" VALUES (?)", text.String())
 			}
+			switch end {
+			case "reset":
+				if err := resetSchema(conn); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			case "refused reset":
+				rows, err := conn.QueryContext(ctx, "SELECT 1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !rows.Next() {
+					t.Fatal(rows.Err())
+				}
+				if err := resetSchema(conn); err == nil {
+					t.Fatal("reset with open rows")
+				}
+				rows.Close()
+				continue
+			}
 			exec("SAVEPOINT s; RELEASE s" + end)
 		}
 		exec("COMMIT")
@@ -69,8 +89,14 @@ func TestFullTextWriteOrder(t *testing.T) {
 	}
 	for _, a := range modules {
 		for _, b := range modules {
-			if !bytes.Equal(file(a, b, ""), file(a, b, "; COMMIT; BEGIN")) {
+			want := file(a, b, "")
+			if !bytes.Equal(file(a, b, "; COMMIT; BEGIN"), want) {
 				t.Errorf("%s and %s: the database depends on the transactions", a, b)
+			}
+			for _, reset := range []string{"reset", "refused reset"} {
+				if !bytes.Equal(file(a, b, reset), want) {
+					t.Errorf("%s and %s: a %s of the schema is not like a savepoint", a, b, reset)
+				}
 			}
 		}
 	}
