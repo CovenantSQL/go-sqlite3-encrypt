@@ -200070,7 +200070,8 @@ SQLITE_API void _sqlite3_reset_changes(sqlite3 *db){
 ** A virtual table that the open transaction has used would keep its object
 ** until the transaction ends, next to the one that a later statement connects.
 ** So first end its part in the transaction, as COMMIT does: xSync writes what
-** it has buffered, which the new object has to find, and xCommit lets it go.
+** it has buffered, which the new object has to find, and after xCommit SQLite
+** lets the old one go.
 ** Unlike a failed COMMIT, a failed xSync does not roll the transaction back,
 ** unless its error has already done so.
 */

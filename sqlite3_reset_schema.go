@@ -27,16 +27,19 @@ import "C"
 // ResetSchema returns an error if a statement is running. A query runs from its
 // first step until its rows end or are closed. The virtual tables can already
 // have written what they have buffered then. ResetSchema also returns an error
-// if a virtual table cannot write. Some of these errors, such as ErrFull, roll
-// the transaction back. After the others it is still open, but the table can
-// have written a part, so roll it back. After any error the connection can still
-// have the old schema, so call ResetSchema again.
+// if a virtual table cannot write. Such an error, for example ErrFull, can roll
+// the transaction back; AutoCommit then returns true. If the transaction is
+// still open, the table can have written a part, so roll it back. After any
+// error the connection can still have the old schema, so call ResetSchema again.
 //
 // After a reset, SQLite takes the schema as changed until the transaction ends.
 // So each ROLLBACK TO makes the connection forget it again, and each virtual
 // table that is written after it takes more memory until the next reset or the
 // end of the transaction. Rows that still read from a table at a ROLLBACK or
-// ROLLBACK TO end with ErrAbortRollback.
+// ROLLBACK TO can end with ErrAbortRollback. A failed ATTACH or a PRAGMA
+// writable_schema=RESET ends this state, as it does after a CREATE TABLE: a
+// ROLLBACK can then leave the connection with the schema of the transaction. So
+// call ResetSchema again after them.
 //
 // Do not call ResetSchema from a callback of the connection, or use it with
 // cache=shared: such connections share one schema.
