@@ -200082,8 +200082,9 @@ SQLITE_API int _sqlite3_reset_schema(sqlite3 *db){
   v.db = db;
   sqlite3_mutex_enter(db->mutex);
   /* While a statement runs, a virtual table can be reading what its xSync
-  ** frees. Within xSync, db->aVTrans is NULL. */
-  inCallback = db->nVdbeExec>0 || sqlite3VtabInSync(db);
+  ** frees. While SQLite prepares one, it uses the schema. Within xSync,
+  ** db->aVTrans is NULL. */
+  inCallback = db->nVdbeExec>0 || db->pParse!=0 || sqlite3VtabInSync(db);
   /* Also not while a statement writes, for example INSERT ... RETURNING with
   ** open rows: an error would roll back what it has written. */
   if( db->nVdbeWrite==0 && !inCallback ){

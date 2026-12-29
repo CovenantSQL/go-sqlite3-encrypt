@@ -299,6 +299,35 @@ func TestResetSchemaFailsAndRollsBack(t *testing.T) {
 	}
 }
 
+// SQLite uses the schema while it prepares a statement, so a callback must not
+// reset it.
+func TestResetSchemaInAuthorizer(t *testing.T) {
+	conn, exec := openResetSchemaConn(t, ":memory:")
+	exec("CREATE TABLE t (a)")
+	var inner []error
+	if err := conn.Raw(func(c any) error {
+		conn := c.(*SQLiteConn)
+		conn.RegisterAuthorizer(func(int, string, string, string) int {
+			inner = append(inner, conn.ResetSchema())
+			return SQLITE_OK
+		})
+		defer conn.RegisterAuthorizer(nil)
+		_, err := conn.Exec("DROP TABLE t", nil)
+		return err
+	}); err != nil {
+		t.Error(err)
+	}
+	if len(inner) == 0 {
+		t.Error("no call of the callback")
+	}
+	for _, err := range inner {
+		var sqliteErr Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code != ErrBusy {
+			t.Errorf("reset in the callback: %v, want %v", err, ErrBusy)
+		}
+	}
+}
+
 // While a statement writes, the virtual tables must not write what they have
 // buffered: an error would roll back what the statement has done.
 func TestResetSchemaDuringWrite(t *testing.T) {
