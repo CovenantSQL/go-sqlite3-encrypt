@@ -3,6 +3,7 @@
 package sqlite3
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"io"
 	"path/filepath"
@@ -213,6 +214,35 @@ func TestExecReturning(t *testing.T) {
 		want += 3
 		if n := countRows(t, other); n != want {
 			t.Errorf("%s: another connection reads %d rows, want %d", exec.name, n, want)
+		}
+	}
+}
+
+// Scan closes the rows before the statement has ended, and that commits it. The
+// error of the commit must not get lost, also if the statement is cached.
+func TestQueryRowReturnsErrorOfCommit(t *testing.T) {
+	const insert = "INSERT INTO t VALUES (?) RETURNING a"
+	for _, name := range []string{":memory:?_foreign_keys=1", ":memory:?_foreign_keys=1&_stmt_cache_size=8"} {
+		db, err := sql.Open("sqlite3", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec("CREATE TABLE p (a PRIMARY KEY); CREATE TABLE t (a REFERENCES p DEFERRABLE INITIALLY DEFERRED)"); err != nil {
+			t.Fatal(err)
+		}
+		var a sql.NullInt64
+		// No row of p has the value 1.
+		if err := db.QueryRow(insert, 1).Scan(&a); err == nil || err.Error() != "FOREIGN KEY constraint failed" {
+			t.Errorf("%s: %v, want a constraint error", name, err)
+		}
+		if err := db.QueryRow(insert, nil).Scan(&a); err != nil {
+			t.Errorf("%s: after the error: %v", name, err)
+		}
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM t").Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s: %d rows, %v, want 1", name, n, err)
 		}
 	}
 }

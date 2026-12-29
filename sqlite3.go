@@ -2185,24 +2185,13 @@ func (c *SQLiteConn) takeCachedStmt(query string) *SQLiteStmt {
 	return nil
 }
 
-func (c *SQLiteConn) putCachedStmt(s *SQLiteStmt) bool {
-	if c == nil || s == nil || s.s == nil || s.cacheKey == "" {
-		return false
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.putCachedStmtLocked(s)
-}
-
-func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) bool {
-	if c.db == nil {
-		return false
-	}
-	rv := C._sqlite3_reset_clear(s.s)
-	if rv != C.SQLITE_ROW && rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
-		return false
+// putCachedStmtLocked resets s and puts it into the cache. If s has not ended,
+// the reset commits what it has written, and that can fail. The error does not
+// concern the next run of s.
+func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) error {
+	var err error
+	if rv := C._sqlite3_reset_clear(s.s); rv != C.SQLITE_OK {
+		err = c.lastError()
 	}
 	// If full, finalize the LRU entry at index 0 and shift left; the
 	// freed tail slot is immediately reused by the append below.
@@ -2212,7 +2201,7 @@ func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) bool {
 		c.stmtCache = c.stmtCache[:len(c.stmtCache)-1]
 	}
 	c.stmtCache = append(c.stmtCache, s)
-	return true
+	return err
 }
 
 func (c *SQLiteConn) closeCachedStmtsLocked() {
@@ -2422,16 +2411,13 @@ func (s *SQLiteStmt) Close() error {
 	}
 	if s.cacheKey != "" {
 		conn.mu.Lock()
+		defer conn.mu.Unlock()
 		if conn.db == nil {
-			conn.mu.Unlock()
 			return errors.New("sqlite statement with already closed database connection")
 		}
-		if conn.putCachedStmtLocked(s) {
-			conn.mu.Unlock()
-			return nil
-		}
-		conn.mu.Unlock()
-	} else if !conn.dbConnOpen() {
+		return conn.putCachedStmtLocked(s)
+	}
+	if !conn.dbConnOpen() {
 		return errors.New("sqlite statement with already closed database connection")
 	}
 	s.s = nil
