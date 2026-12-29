@@ -219,7 +219,7 @@ func TestExecReturning(t *testing.T) {
 	}
 }
 
-// Exec must run a write that returns rows to its end.
+// Exec must run a write that returns rows to its end, but not a read.
 func TestExecRunsWritesToTheEnd(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "test.db")
 	c, err := (&SQLiteDriver{}).Open("file:" + name + "?_auto_vacuum=incremental&_journal_mode=WAL")
@@ -255,6 +255,7 @@ func TestExecRunsWritesToTheEnd(t *testing.T) {
 	if n := size(); n < empty+full/2 {
 		t.Errorf("no checkpoint after a write that returns a row: %d bytes became %d", empty, n)
 	}
+	exec("SELECT abs(column1) FROM (VALUES (1), (-9223372036854775808))") // the second row is an error
 }
 
 // Scan closes the rows before the statement has ended, and that commits it. The
