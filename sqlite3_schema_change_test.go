@@ -95,7 +95,62 @@ func TestColumnsAfterSchemaChange(t *testing.T) {
 	}
 }
 
-// Query must not run a statement: only Columns, DeclTypes and Next do.
+// The types of single columns must be those of the rows too, whether or not
+// Columns has been called before.
+func TestColumnTypeAfterSchemaChange(t *testing.T) {
+	conns := openTwoTestConns(t)
+	conn, other := conns[0], conns[1]
+	exec := func(query string) {
+		t.Helper()
+		if _, err := other.Exec(query, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE t (a TEXT); INSERT INTO t VALUES (NULL)")
+	stmt, err := conn.Prepare("SELECT * FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	query := func() *SQLiteRows {
+		t.Helper()
+		rows, err := stmt.Query(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows.(*SQLiteRows)
+	}
+	check := func(rows *SQLiteRows, name string, scan reflect.Type) {
+		t.Helper()
+		if got := rows.ColumnTypeScanType(0); got != scan {
+			t.Errorf("scan type %v, want %v", got, scan)
+		}
+		if got := rows.ColumnTypeDatabaseTypeName(0); got != name {
+			t.Errorf("type %q, want %q", got, name)
+		}
+	}
+	integer, unknown := scanType("INTEGER"), scanType("")
+
+	exec("DROP TABLE t; CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+	first := query()
+	check(first, "INTEGER", integer)
+	second := query()
+	check(first, "", unknown)
+	check(second, "INTEGER", integer)
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(second, "", unknown)
+
+	exec("DROP TABLE t; CREATE TABLE t (a DATETIME); INSERT INTO t VALUES (1)")
+	third := query()
+	defer third.Close()
+	if got := third.ColumnTypeDatabaseTypeName(0); got != "DATETIME" {
+		t.Errorf("type %q, want DATETIME", got)
+	}
+}
+
+// Query must not run a statement: only Next and the methods for columns do.
 func TestColumnsTakesFirstStep(t *testing.T) {
 	for _, name := range []string{":memory:", ":memory:?_stmt_cache_size=8"} {
 		t.Run(name, func(t *testing.T) { testColumnsTakesFirstStep(t, name) })
