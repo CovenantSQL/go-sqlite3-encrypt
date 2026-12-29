@@ -553,8 +553,9 @@ type SQLiteStmt struct {
 	// at the last first step; a change means SQLite re-prepared
 	// the statement after a schema change and metadata must be rebuilt.
 	repreps C.int
-	// rows are those of the last query, the only ones that use the statement.
-	rows *SQLiteRows
+	// runs counts the calls of Query and Exec. Each of them resets the
+	// statement, so the rows of an earlier one must not use it any more.
+	runs uint64
 }
 
 type sqliteStmtMetadata struct {
@@ -571,8 +572,9 @@ type SQLiteResult struct {
 // SQLiteRows implements driver.Rows.
 type SQLiteRows struct {
 	s                *SQLiteStmt
-	nc               int32 // Number of columns, -1 before the first step
-	cls              bool  // True if we need to close the parent statement in Close
+	run              uint64 // Value of s.runs while the rows can use s
+	nc               int32  // Number of columns, -1 before the first step
+	cls              bool   // True if we need to close the parent statement in Close
 	cols             []string
 	decltype         []string
 	colvals          *C.sqlite3_go_col
@@ -2561,6 +2563,7 @@ func (s *SQLiteStmt) bindError(v driver.Value) error {
 }
 
 func (s *SQLiteStmt) bind(args []driver.NamedValue) error {
+	s.runs++
 	rv := C._sqlite3_reset_clear(s.s)
 	if rv != C.SQLITE_ROW && rv != C.SQLITE_OK && rv != C.SQLITE_DONE {
 		return s.c.lastError()
@@ -2619,6 +2622,7 @@ func (s *SQLiteStmt) query(ctx context.Context, args []driver.NamedValue) (drive
 
 	rows := &SQLiteRows{
 		s:           s,
+		run:         s.runs,
 		nc:          -1,
 		cls:         s.cls,
 		ctx:         ctx,
@@ -2640,7 +2644,6 @@ func (s *SQLiteStmt) query(ctx context.Context, args []driver.NamedValue) (drive
 			return nil, err
 		}
 	}
-	s.rows = rows
 	return rows, nil
 }
 
@@ -2753,16 +2756,10 @@ func (rc *SQLiteRows) Close() error {
 		rc.colvals = nil
 	}
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || rc.run != s.runs {
 		s.mu.Unlock()
 		return nil
 	}
-	if s.rows != rc {
-		// A later query of the statement has already reset it.
-		s.mu.Unlock()
-		return nil
-	}
-	s.rows = nil
 	if rc.cls {
 		s.mu.Unlock()
 		return s.Close()
@@ -2849,6 +2846,9 @@ func (rc *SQLiteRows) Columns() []string {
 	}
 	rc.s.mu.Lock()
 	defer rc.s.mu.Unlock()
+	if rc.run != rc.s.runs {
+		return rc.cols
+	}
 	rc.firstStepLocked()
 	if rc.s.s != nil && int(rc.nc) != len(rc.cols) {
 		if rc.s.cacheMetadata() {
@@ -2884,6 +2884,9 @@ func (rc *SQLiteRows) DeclTypes() []string {
 	}
 	rc.s.mu.Lock()
 	defer rc.s.mu.Unlock()
+	if rc.run != rc.s.runs {
+		return rc.decltype
+	}
 	rc.firstStepLocked()
 	return rc.declTypes()
 }
@@ -2898,6 +2901,9 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 
 	if rc.s.closed {
 		return io.EOF
+	}
+	if rc.run != rc.s.runs {
+		return errors.New("sqlite3: the statement of these rows has been run again")
 	}
 
 	rc.firstStepLocked()
