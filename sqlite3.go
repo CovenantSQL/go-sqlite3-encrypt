@@ -2960,12 +2960,12 @@ func (rc *SQLiteRows) firstStepLocked() {
 		rc.stopCancellation = context.AfterFunc(rc.ctx, func() {
 			conn.interruptActiveRows(rc)
 		})
+		if rc.ctx.Err() != nil {
+			rc.nc = int32(C.sqlite3_column_count(s.s))
+			return
+		}
 		rc.startStepping()
 		defer rc.finishStepping()
-	}
-	if rc.ctx.Err() != nil {
-		rc.nc = int32(C.sqlite3_column_count(s.s))
-		return
 	}
 	var ncol, repreps C.int
 	rc.pendingStep = C._sqlite3_step_columns(s.s, &ncol, &repreps)

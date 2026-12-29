@@ -218,6 +218,38 @@ func TestColumnsContextCancelDuringStep(t *testing.T) {
 	}
 }
 
+// Rows whose context is canceled already do not run, so they must not interrupt
+// other rows of the connection.
+func TestColumnsContextCanceledBeforeStep(t *testing.T) {
+	conn := openContextTestConn(t)
+	other, err := conn.Query("WITH RECURSIVE c (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT n FROM c", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dest := make([]driver.Value, 1)
+	for i := int64(1); i <= 2000; i++ {
+		rows, err := conn.QueryContext(ctx, "SELECT 1 AS a", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cols := rows.Columns(); !reflect.DeepEqual(cols, []string{"a"}) {
+			t.Fatalf("columns %q, want [a]", cols)
+		}
+		if err := other.Next(dest); err != nil || dest[0] != i {
+			t.Fatalf("Next of the other rows returned %v, %v, want %d", dest, err, i)
+		}
+		if err := rows.Next(dest); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Next returned %v, want context.Canceled", err)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestColumnsPanicClearsActiveRows(t *testing.T) {
 	conn := openContextTestConn(t)
 	if err := conn.RegisterFunc("columns_panic", func() int64 { panic("test") }, false); err != nil {
