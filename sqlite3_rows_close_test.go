@@ -135,16 +135,7 @@ func TestRowsOfEarlierQuery(t *testing.T) {
 // Rows that nobody closes must not keep their read lock after the garbage
 // collector has found them.
 func TestUnclosedRowsAreCollected(t *testing.T) {
-	name := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_busy_timeout=0"
-	var conns [2]*SQLiteConn
-	for i := range conns {
-		conn, err := (&SQLiteDriver{}).Open(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		conns[i] = conn.(*SQLiteConn)
-	}
+	conns := openTwoTestConns(t)
 	if _, err := conns[0].Exec("CREATE TABLE t (a); INSERT INTO t VALUES (1), (2)", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +164,71 @@ func TestUnclosedRowsAreCollected(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// Exec must end a statement that returns rows, or it is not committed and the
+// connection keeps the write lock.
+func TestExecReturning(t *testing.T) {
+	conns := openTwoTestConns(t)
+	conn, other := conns[0], conns[1]
+	if _, err := conn.Exec("CREATE TABLE p (a PRIMARY KEY); CREATE TABLE t (a REFERENCES p DEFERRABLE INITIALLY DEFERRED)", nil); err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := conn.Prepare("INSERT INTO t VALUES (?), (?) RETURNING a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	want := int64(0)
+	for _, exec := range []struct {
+		name string
+		run  func(a driver.Value) (driver.Result, error)
+	}{
+		{"prepared", func(a driver.Value) (driver.Result, error) { return stmt.Exec([]driver.Value{a, a}) }},
+		{"arguments", func(a driver.Value) (driver.Result, error) {
+			return conn.Exec("INSERT INTO t VALUES (?), (?) RETURNING a", []driver.Value{a, a})
+		}},
+		{"no arguments", func(a driver.Value) (driver.Result, error) {
+			value := "NULL"
+			if a != nil {
+				value = "1"
+			}
+			return conn.Exec("INSERT INTO t VALUES ("+value+"), ("+value+") RETURNING a", nil)
+		}},
+	} {
+		// No row of p has the value 1, which only the commit finds out.
+		if _, err := exec.run(int64(1)); err == nil || err.Error() != "FOREIGN KEY constraint failed" {
+			t.Errorf("%s: %v, want a constraint error", exec.name, err)
+		}
+		res, err := exec.run(nil)
+		if err != nil {
+			t.Fatalf("%s: %v", exec.name, err)
+		}
+		if n, _ := res.RowsAffected(); n != 2 {
+			t.Errorf("%s: %d rows affected, want 2", exec.name, n)
+		}
+		if _, err := other.Exec("INSERT INTO t VALUES (NULL)", nil); err != nil {
+			t.Errorf("%s: another connection cannot write: %v", exec.name, err)
+		}
+		want += 3
+		if n := countRows(t, other); n != want {
+			t.Errorf("%s: another connection reads %d rows, want %d", exec.name, n, want)
+		}
+	}
+}
+
+func openTwoTestConns(t *testing.T) (conns [2]*SQLiteConn) {
+	t.Helper()
+	name := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_busy_timeout=0&_foreign_keys=1"
+	for i := range conns {
+		conn, err := (&SQLiteDriver{}).Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conns[i] = conn.(*SQLiteConn)
+	}
+	return conns
 }
 
 func countRows(t *testing.T, conn *SQLiteConn) int64 {

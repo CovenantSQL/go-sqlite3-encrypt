@@ -153,9 +153,10 @@ _sqlite3_reset_clear(sqlite3_stmt* stmt)
 
 #ifdef SQLITE_ENABLE_UNLOCK_NOTIFY
 extern int _sqlite3_step_blocking(sqlite3_stmt *stmt);
-extern int _sqlite3_step_row_blocking(sqlite3_stmt* stmt, long long* rowid, long long* changes);
 extern int _sqlite3_prepare_v2_blocking(sqlite3 *db, const char *zSql, int nBytes, sqlite3_stmt **ppStmt, const char **pzTail);
 #endif
+
+static int _sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes);
 
 // Combined prepare+step+finalize for simple exec without parameters.
 // Reduces CGO crossings from ~6 to 1 for the common no-args exec case.
@@ -189,13 +190,7 @@ _sqlite3_exec_no_args(sqlite3* db, const char* zSql, int nBytes, long long* rowi
     *pzTail = 0;
     return SQLITE_OK;
   }
-#ifdef SQLITE_ENABLE_UNLOCK_NOTIFY
-  rv = _sqlite3_step_row_blocking(stmt, rowid, changes);
-#else
-  rv = sqlite3_step(stmt);
-  *rowid = (long long) sqlite3_last_insert_rowid(db);
-  *changes = (long long) sqlite3_changes(db);
-#endif
+  rv = _sqlite3_step_row_internal(stmt, rowid, changes);
   sqlite3_finalize(stmt);
   *pzTail = tail;
   return rv;
@@ -207,12 +202,6 @@ static int
 _sqlite3_step_internal(sqlite3_stmt *stmt)
 {
   return _sqlite3_step_blocking(stmt);
-}
-
-static int
-_sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
-{
-  return _sqlite3_step_row_blocking(stmt, rowid, changes);
 }
 
 static int
@@ -229,21 +218,26 @@ _sqlite3_step_internal(sqlite3_stmt *stmt)
 }
 
 static int
-_sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
-{
-  int rv = sqlite3_step(stmt);
-  sqlite3* db = sqlite3_db_handle(stmt);
-  *rowid = (long long) sqlite3_last_insert_rowid(db);
-  *changes = (long long) sqlite3_changes(db);
-  return rv;
-}
-
-static int
 _sqlite3_prepare_v2_internal(sqlite3 *db, const char *zSql, int nBytes, sqlite3_stmt **ppStmt, const char **pzTail)
 {
   return sqlite3_prepare_v2(db, zSql, nBytes, ppStmt, pzTail);
 }
 #endif
+
+// Steps a statement once for Exec. If it returns a row, as an INSERT with
+// RETURNING does, end it: only then is it committed and counted by changes().
+static int
+_sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
+{
+  int rv = _sqlite3_step_internal(stmt);
+  sqlite3* db = sqlite3_db_handle(stmt);
+  if (rv == SQLITE_ROW) {
+    rv = sqlite3_reset(stmt);
+  }
+  *rowid = (long long) sqlite3_last_insert_rowid(db);
+  *changes = (long long) sqlite3_changes(db);
+  return rv;
+}
 
 // Steps a statement once and reports the post-step column count and the
 // cumulative re-prepare count, in a single CGO crossing. Used for the
