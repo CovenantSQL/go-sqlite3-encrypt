@@ -136,6 +136,55 @@ func TestColumnsTakesFirstStep(t *testing.T) {
 	}
 }
 
+// Close must return an error of the step that Columns takes if Next has not.
+func TestErrorOfColumns(t *testing.T) {
+	const insert = "INSERT OR FAIL INTO t VALUES (1), (1) RETURNING a"
+	for _, step := range []struct {
+		name           string
+		prepared, next bool
+	}{{"Close", false, false}, {"Close, prepared", true, false}, {"Next", false, true}, {"Next, prepared", true, true}} {
+		t.Run(step.name, func(t *testing.T) {
+			conn := openContextTestConn(t)
+			if _, err := conn.Exec("CREATE TABLE t (a UNIQUE)", nil); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var rows driver.Rows
+			var err error
+			if step.prepared {
+				stmt, prepareErr := conn.Prepare(insert)
+				if prepareErr != nil {
+					t.Fatal(prepareErr)
+				}
+				defer stmt.Close()
+				rows, err = stmt.(*SQLiteStmt).QueryContext(ctx, nil)
+			} else {
+				rows, err = conn.QueryContext(ctx, insert, nil)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows.Columns()
+			cancel()
+			if step.next {
+				err = rows.Next(make([]driver.Value, 1))
+			} else {
+				err = rows.Close()
+			}
+			if err == nil || err.Error() != "UNIQUE constraint failed: t.a" {
+				t.Errorf("got %v, want a constraint error", err)
+			}
+			if err := rows.Close(); err != nil {
+				t.Errorf("Close returned %v again", err)
+			}
+			if n := countRows(t, conn); n != 1 {
+				t.Errorf("%d rows, want 1", n)
+			}
+		})
+	}
+}
+
 func TestColumnsContextCancelDuringStep(t *testing.T) {
 	conn := openContextTestConn(t)
 	started, stopQuery := registerContextTestQuery(t, conn)

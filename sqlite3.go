@@ -581,7 +581,7 @@ type SQLiteRows struct {
 	ctx              context.Context // no better alternative to pass context into Next() method
 	stopCancellation func() bool
 	// pendingStep and pendingErr buffer the result of the first step for
-	// Next; pendingStep is -1 when no step is buffered.
+	// Next, or its error for Close; pendingStep is -1 when no step is buffered.
 	pendingStep C.int
 	pendingErr  error
 	closemu     sync.Mutex
@@ -2756,21 +2756,23 @@ func (rc *SQLiteRows) Close() error {
 		rc.colvals = nil
 	}
 	s.mu.Lock()
+	err := rc.pendingErr // Next has not returned it
 	if s.closed || rc.run != s.runs {
 		s.mu.Unlock()
-		return nil
+		return err
 	}
 	if rc.cls {
 		s.mu.Unlock()
-		return s.Close()
+		if closeErr := s.Close(); err == nil {
+			err = closeErr
+		}
+		return err
 	}
-	rv := C.sqlite3_reset(s.s)
-	if rv != C.SQLITE_OK {
-		s.mu.Unlock()
-		return s.c.lastError()
+	if rv := C.sqlite3_reset(s.s); rv != C.SQLITE_OK && err == nil {
+		err = s.c.lastError()
 	}
 	s.mu.Unlock()
-	return nil
+	return err
 }
 
 func (c *SQLiteConn) interruptActiveRows(rows *SQLiteRows) {
@@ -2839,7 +2841,7 @@ func (s *SQLiteStmt) declTypesLocked(n int) []string {
 
 // Columns return column names. If Next has not been called yet, Columns takes
 // the first step of the query, because the names can change with it. Next
-// returns the error of that step.
+// returns the error of that step, or Close if Next is not called.
 func (rc *SQLiteRows) Columns() []string {
 	if rc.s == nil {
 		return rc.cols
@@ -2909,8 +2911,8 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 	rc.firstStepLocked()
 	if rv, err := rc.pendingStep, rc.pendingErr; rv >= 0 {
 		rc.pendingStep, rc.pendingErr = -1, nil
-		if ctxErr := rc.ctx.Err(); ctxErr != nil {
-			return ctxErr
+		if err == nil {
+			err = rc.ctx.Err()
 		}
 		if err != nil {
 			return err
@@ -2974,6 +2976,9 @@ func (rc *SQLiteRows) firstStepLocked() {
 	}
 	if rc.pendingStep != C.SQLITE_ROW && rc.pendingStep != C.SQLITE_DONE {
 		rc.pendingErr = rc.readStepResultLocked(nil, rc.pendingStep)
+		if err := rc.ctx.Err(); err != nil {
+			rc.pendingErr = err
+		}
 	}
 }
 
