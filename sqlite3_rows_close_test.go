@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -215,6 +216,44 @@ func TestExecReturning(t *testing.T) {
 		if n := countRows(t, other); n != want {
 			t.Errorf("%s: another connection reads %d rows, want %d", exec.name, n, want)
 		}
+	}
+}
+
+// Exec must run a write that returns rows to its end.
+func TestExecRunsWritesToTheEnd(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "test.db")
+	c, err := (&SQLiteDriver{}).Open("file:" + name + "?_auto_vacuum=incremental&_journal_mode=WAL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	conn := c.(*SQLiteConn)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := conn.Exec(query, nil); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	size := func() int64 {
+		t.Helper()
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+	exec("PRAGMA wal_autocheckpoint = 1; CREATE TABLE t (a); INSERT INTO t VALUES (zeroblob(100000))")
+	exec("DELETE FROM t")
+	full := size()
+	exec("PRAGMA incremental_vacuum")
+	exec("PRAGMA wal_checkpoint")
+	empty := size()
+	if empty > full/2 {
+		t.Errorf("incremental_vacuum: %d bytes became %d", full, empty)
+	}
+	exec("INSERT INTO t VALUES (zeroblob(100000)) RETURNING rowid")
+	if n := size(); n < empty+full/2 {
+		t.Errorf("no checkpoint after a write that returns a row: %d bytes became %d", empty, n)
 	}
 }
 

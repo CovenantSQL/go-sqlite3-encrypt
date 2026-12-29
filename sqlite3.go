@@ -224,15 +224,18 @@ _sqlite3_prepare_v2_internal(sqlite3 *db, const char *zSql, int nBytes, sqlite3_
 }
 #endif
 
-// Steps a statement once for Exec. If it returns a row, as an INSERT with
-// RETURNING does, end it: only then is it committed and counted by changes().
+// Runs a statement for Exec. If it returns rows, end it: only then are the
+// changes of an INSERT with RETURNING counted and, outside a transaction,
+// committed. A write has to run to its last row, because an incremental_vacuum
+// frees one page for each, and SQLite only then looks whether the WAL needs a
+// checkpoint.
 static int
 _sqlite3_step_row_internal(sqlite3_stmt* stmt, long long* rowid, long long* changes)
 {
   int rv = _sqlite3_step_internal(stmt);
   sqlite3* db = sqlite3_db_handle(stmt);
-  if (rv == SQLITE_ROW) {
-    rv = sqlite3_reset(stmt);
+  while (rv == SQLITE_ROW) {
+    rv = sqlite3_stmt_readonly(stmt) ? sqlite3_reset(stmt) : _sqlite3_step_internal(stmt);
   }
   *rowid = (long long) sqlite3_last_insert_rowid(db);
   *changes = (long long) sqlite3_changes(db);
