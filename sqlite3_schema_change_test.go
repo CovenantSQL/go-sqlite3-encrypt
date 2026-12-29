@@ -95,9 +95,20 @@ func TestColumnsAfterSchemaChange(t *testing.T) {
 	}
 }
 
-// Query must not run a statement: only Columns and Next do.
+// Query must not run a statement: only Columns, DeclTypes and Next do.
 func TestColumnsTakesFirstStep(t *testing.T) {
-	conn := openContextTestConn(t)
+	for _, name := range []string{":memory:", ":memory:?_stmt_cache_size=8"} {
+		t.Run(name, func(t *testing.T) { testColumnsTakesFirstStep(t, name) })
+	}
+}
+
+func testColumnsTakesFirstStep(t *testing.T, name string) {
+	c, err := (&SQLiteDriver{}).Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	conn := c.(*SQLiteConn)
 	if _, err := conn.Exec("CREATE TABLE t (a INTEGER PRIMARY KEY)", nil); err != nil {
 		t.Fatal(err)
 	}

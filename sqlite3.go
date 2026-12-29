@@ -2620,31 +2620,14 @@ func (s *SQLiteStmt) query(ctx context.Context, args []driver.NamedValue) (drive
 		return nil, err
 	}
 
-	rows := &SQLiteRows{
+	return &SQLiteRows{
 		s:           s,
 		run:         s.runs,
 		nc:          -1,
 		cls:         s.cls,
 		ctx:         ctx,
 		pendingStep: -1,
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cacheKey != "" {
-		// Take the first step of a cached statement eagerly (it was going
-		// to run at the first Next anyway).
-		rows.firstStepLocked()
-		err := ctx.Err()
-		if err == nil {
-			err = rows.pendingErr
-		}
-		if err != nil {
-			rows.stopWatchingCancellation()
-			C._sqlite3_reset_clear(s.s)
-			return nil, err
-		}
-	}
-	return rows, nil
+	}, nil
 }
 
 // LastInsertId return last inserted ID.
