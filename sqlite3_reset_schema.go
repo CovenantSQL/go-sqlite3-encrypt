@@ -23,16 +23,19 @@ import "C"
 // rolled back. So a module of a loaded extension must not make changes permanent
 // there.
 //
-// ResetSchema returns an error if a statement is running, and the connection
-// then keeps the schema. A query runs from its first step until its rows end or
-// are closed. It also returns an error if a virtual table cannot write. Some of
-// these errors, such as ErrFull, roll the transaction back. After the others the
-// connection keeps the schema and the transaction is still open, but the table
-// can have written a part, so roll it back.
+// ResetSchema returns an error if a statement is running. A query runs from its
+// first step until its rows end or are closed. The virtual tables can already
+// have written what they have buffered then. ResetSchema also returns an error
+// if a virtual table cannot write. Some of these errors, such as ErrFull, roll
+// the transaction back. After the others it is still open, but the table can
+// have written a part, so roll it back. After any error the connection can still
+// have the old schema, so call ResetSchema again.
 //
 // After a reset, SQLite takes the schema as changed until the transaction ends.
-// So each ROLLBACK TO makes the connection forget it again, and rows that are
-// open at a ROLLBACK or ROLLBACK TO end with ErrAbortRollback.
+// So each ROLLBACK TO makes the connection forget it again, and each virtual
+// table that is written after it takes more memory until the next reset or the
+// end of the transaction. Rows that still read from a table at a ROLLBACK or
+// ROLLBACK TO end with ErrAbortRollback.
 //
 // Do not use ResetSchema with cache=shared: such connections share one schema.
 func (c *SQLiteConn) ResetSchema() error {
