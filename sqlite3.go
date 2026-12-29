@@ -2179,9 +2179,9 @@ func (c *SQLiteConn) takeCachedStmt(query string) *SQLiteStmt {
 	return nil
 }
 
-// putCachedStmtLocked resets s and puts it into the cache. If s has not ended,
-// the reset commits what it has written, and that can fail. The error does not
-// concern the next run of s.
+// putCachedStmtLocked resets s and puts it into the cache. If s has not ended
+// and no transaction is open, the reset commits what s has written, and that
+// can fail. The error does not concern the next run of s.
 func (c *SQLiteConn) putCachedStmtLocked(s *SQLiteStmt) error {
 	var err error
 	if rv := C._sqlite3_reset_clear(s.s); rv != C.SQLITE_OK {
