@@ -2884,15 +2884,9 @@ func (rc *SQLiteRows) Next(dest []driver.Value) error {
 		return rc.readStepResultLocked(dest, rv)
 	}
 
-	if rc.stopCancellation == nil {
-		if rc.ctx.Done() == nil {
-			rv := C._sqlite3_step_internal(rc.s.s)
-			return rc.readStepResultLocked(dest, rv)
-		}
-		conn := rc.s.c
-		rc.stopCancellation = context.AfterFunc(rc.ctx, func() {
-			conn.interruptActiveRows(rc)
-		})
+	if rc.ctx.Done() == nil {
+		rv := C._sqlite3_step_internal(rc.s.s)
+		return rc.readStepResultLocked(dest, rv)
 	}
 	if err := rc.ctx.Err(); err != nil {
 		return err
