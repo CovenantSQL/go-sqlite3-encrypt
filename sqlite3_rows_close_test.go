@@ -223,6 +223,25 @@ func TestExecReturning(t *testing.T) {
 	}
 }
 
+// A prepared query must not keep its read lock after Exec.
+func TestExecOfQueryReleasesLock(t *testing.T) {
+	conns := openTwoTestConns(t)
+	if _, err := conns[0].Exec("CREATE TABLE t (a); INSERT INTO t VALUES (1), (2)", nil); err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := conns[0].Prepare("SELECT a FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	if _, err := stmt.Exec(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conns[1].Exec("UPDATE t SET a = 3", nil); err != nil {
+		t.Errorf("another connection writes: %v", err)
+	}
+}
+
 // Exec must run a write that returns rows to its end, but not a read.
 func TestExecRunsWritesToTheEnd(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "test.db")
