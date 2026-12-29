@@ -38,7 +38,8 @@ import "C"
 // end of the transaction. Rows that still read from a table at a ROLLBACK or
 // ROLLBACK TO end with ErrAbortRollback.
 //
-// Do not use ResetSchema with cache=shared: such connections share one schema.
+// Do not call ResetSchema from a callback of the connection, or use it with
+// cache=shared: such connections share one schema.
 func (c *SQLiteConn) ResetSchema() error {
 	if c.db == nil {
 		return errConnClosed
